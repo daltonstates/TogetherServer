@@ -3,6 +3,12 @@ using System.Reflection;
 using System.Text.Json;
 using TogetherServer;
 
+if (args.Length > 0 && args[0] == "--validate-server-template")
+{
+    Environment.ExitCode = await CustomTemplateLocalRoutes.ValidateFromCommandLineAsync(args);
+    return;
+}
+
 LocalPairingLabMode? localLab;
 try { localLab = LocalPairingLabMode.Resolve(args); }
 catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
@@ -235,6 +241,8 @@ static bool HasSensitiveLocalGetHeader(HttpContext context) =>
     context.Request.Headers["X-TogetherServer-Local"] == "1";
 
 ServerDirectoryRoutes.Map(app, manager, friend);
+CustomTemplateLocalRoutes.Map(app, desktop, manager, modeGate, () => friendMode,
+    () => updatePending || shutdownPending, instance.FreshWorldsOnly);
 WorldPeerLocalRoutes.Map(app, worldPeers, friend, manager, companionServer, modeGate,
     () => friendMode, () => updatePending || shutdownPending);
 FriendLocalHostingRoutes.Map(app, data, friend, manager, companionServer, externalPortProbe, modeGate,
@@ -1050,7 +1058,8 @@ app.MapPut("/api/local/profiles/{id:guid}/acceptance", async (Guid id, Acceptanc
     }
     finally { modeGate.Release(); }
 });
-app.MapPost("/api/local/profiles/{id:guid}/forget", (Guid id) => HostOnly(() => manager.ForgetAsync(id)));
+app.MapPost("/api/local/profiles/{id:guid}/forget", (Guid id, Guid? confirmedCustomExitOperationId) =>
+    HostOnly(() => manager.ForgetAsync(id, confirmedCustomExitOperationId)));
 ChatRoomView HostChatRoom(Guid profileId)
 {
     var saved = data.LoadSettings().Profiles.Any(profile => profile.Id == profileId);
@@ -1338,7 +1347,8 @@ app.MapPost("/api/local/profiles/{id:guid}/custom-scripts/reveal", async (Guid i
     {
         if (friendMode) return Results.Conflict(new { ok = false, code = "FriendMode", message = "Switch to Host mode first." });
         var snapshot = await manager.SnapshotAsync();
-        if (!snapshot.Settings.Profiles.Any(profile => profile.Id == id && profile.Kind == GameKinds.Custom))
+        if (!snapshot.Settings.Profiles.Any(profile => profile.Id == id &&
+            profile.Kind == GameKinds.Custom && profile.CustomExecutable is null))
             return Results.NotFound(new { ok = false, code = "ProfileNotFound", message = "Saved custom game was not found." });
         var scripts = data.LoadCustomScripts(id);
         return Results.Json(new
@@ -1638,11 +1648,11 @@ app.MapPost("/api/local/custom/browse-working-directory", async () =>
 {
     if (friendMode) return Results.Conflict(new { ok = false, code = "FriendMode", message = "Switch to Host mode first." });
     if (instance.FreshWorldsOnly)
-        return Results.Conflict(new { ok = false, code = "StagingCustomDisabled", message = "Custom scripts are disabled in staging to protect files outside its isolated data folder." });
+        return Results.Conflict(new { ok = false, code = "StagingCustomDisabled", message = "Custom profiles are unavailable in the isolated development instance." });
     if (desktop is null) return Results.Conflict(new { ok = false, code = "WindowUnavailable", message = "Open the TogetherServer window to browse folders." });
     try
     {
-        var path = await desktop.PickFolderAsync("Choose custom game working and save folder");
+        var path = await desktop.PickFolderAsync("Choose a custom server folder");
         return Results.Json(path is null
             ? new { ok = false, code = "Canceled", message = "No folder selected.", path = (string?)null }
             : new { ok = true, code = "PathSelected", message = "Working directory selected. Save setup before starting.", path = (string?)path });

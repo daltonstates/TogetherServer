@@ -1,0 +1,30 @@
+.owner-game-console {
+  display: grid;
+  gap: 10px;
+  margin-block-start: 12px;
+}
+
+.owner-game-command-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.owner-game-command-form label {
+  display: grid;
+  gap: 4px;
+}
+
+.owner-game-command-response pre {
+  max-height: 10rem;
+  overflow: auto;
+  margin-block: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 460px) {
+  .owner-game-command-form { grid-template-columns: minmax(0, 1fr); }
+  .owner-game-command-form .ui-button { justify-self: start; }
+}

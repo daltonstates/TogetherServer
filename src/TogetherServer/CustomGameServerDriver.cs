@@ -8,15 +8,18 @@ namespace TogetherServer;
 internal sealed class CustomGameServerDriver(LocalData data) : IGameServerDriver
 {
     public string Kind => GameKinds.Custom;
-    public string DisplayName => "Custom scripted game";
+    public string DisplayName => "Custom game";
     public bool ShowPortDiagnostics => true;
     public bool SupportsCrashRecovery => false;
     public bool SupportsBackups => false;
     public string? ManagedSaveDirectory(ServerProfile profile) => null;
-    public string ManagedExecutablePath(ServerProfile profile) => CustomPowerShell.Path;
+    public string ManagedExecutablePath(ServerProfile profile) =>
+        profile.CustomExecutable is null ? CustomPowerShell.Path : profile.ExecutablePath;
 
     public IReadOnlyList<GamePort> Ports(ServerProfile profile)
     {
+        if (profile.CustomExecutable is { } executable)
+            return CustomExecutableServer.Ports(profile.GamePort, executable);
         var custom = profile.Custom ?? new CustomGameOptions();
         return new[] { new GamePort(custom.PrimaryProtocol, profile.GamePort, "Game") }
             .Concat(custom.AdditionalPorts ?? [])
@@ -30,6 +33,7 @@ internal sealed class CustomGameServerDriver(LocalData data) : IGameServerDriver
 
     public GameValidation? ValidateSavedProfile(ServerProfile profile)
     {
+        if (profile.CustomExecutable is not null) return CustomExecutableServer.Validate(profile);
         var custom = profile.Custom;
         if (custom is null || string.IsNullOrWhiteSpace(custom.GameName) || custom.GameName.Length > 80 ||
             custom.GameName.Any(char.IsControl))
@@ -48,6 +52,7 @@ internal sealed class CustomGameServerDriver(LocalData data) : IGameServerDriver
 
     public GameValidation? ValidateForStart(ServerProfile profile)
     {
+        if (profile.CustomExecutable is not null) return CustomExecutableServer.ValidateLaunch(data, profile);
         if (!OperatingSystem.IsWindows() || !File.Exists(CustomPowerShell.Path))
             return new("PowerShellUnavailable", "Windows PowerShell is required for a custom scripted game.");
         if (!Directory.Exists(profile.WorldDirectory))
@@ -67,10 +72,21 @@ internal sealed class CustomGameServerDriver(LocalData data) : IGameServerDriver
         }
     }
 
-    public void PrepareStart(ServerProfile profile, ManagedRun run) { }
+    public void PrepareStart(ServerProfile profile, ManagedRun run)
+    {
+        if (profile.CustomExecutable is not { } executable) return;
+        run.CustomExecutable = executable with { WorkingDirectory = Path.GetFullPath(executable.WorkingDirectory) };
+        run.LogPath = data.NewRunLogPath(run.OperationId);
+    }
 
     public GameLaunchResult Start(ServerProfile profile, ManagedRun run)
     {
+        if (run.CustomExecutable is { } executable)
+        {
+            var arguments = executable.ExpandArguments(run.GamePort, run.WorldDirectory, run.WorldId);
+            return new("CustomExecutableStarting", "The managed server executable started.",
+                WindowsConsoleProcess.StartCustomCaptured(run, arguments));
+        }
         var scripts = data.LoadCustomScripts(profile.Id)
             ?? throw new InvalidOperationException("Custom scripts are unavailable.");
         var processId = CustomPowerShell.StartLongRunning(scripts.Start, run);
@@ -78,7 +94,8 @@ internal sealed class CustomGameServerDriver(LocalData data) : IGameServerDriver
             "Custom Start script launched. Waiting for the Status/players script.", processId);
     }
 
-    public GameHealthResult Health(ManagedRun run) => ProbeContract(run).Health;
+    public GameHealthResult Health(ManagedRun run) => run.CustomExecutable is null
+        ? ProbeContract(run).Health : CustomExecutableServer.Health(run);
 
     internal CustomContractProbe ProbeContract(ManagedRun run)
     {
@@ -136,6 +153,8 @@ internal sealed class CustomGameServerDriver(LocalData data) : IGameServerDriver
 
     public async Task<GameStopResult> StopAsync(Process process, ManagedRun run)
     {
+        if (run.CustomExecutable is not null)
+            return await CustomExecutableServer.StopAsync(data, process, run);
         var scripts = data.LoadCustomScripts(run.ProfileId)
             ?? throw new InvalidOperationException("Custom scripts are unavailable.");
         var stop = CustomPowerShell.Run(scripts.Stop, run, "stop", TimeSpan.FromSeconds(15));

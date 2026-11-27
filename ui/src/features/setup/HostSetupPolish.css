@@ -116,3 +116,17 @@
   white-space: normal;
   line-height: 1.45;
 }
+.custom-template-choice, .custom-template-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.custom-template-choice .actions { align-items: center; }
+
+.custom-template-fields .custom-ports { margin-block: 12px; }
+
+.custom-template-preview .review-summary > div { min-width: 0; }
+.custom-template-preview .review-summary dd { margin-inline-start: 0; overflow-wrap: anywhere; }
+.custom-template-preview .review-summary code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.custom-argument-list { margin: 0; padding-inline-start: 1.25rem; }

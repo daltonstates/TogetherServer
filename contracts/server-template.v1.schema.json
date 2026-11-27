@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TogetherServer portable custom server template v1",
+  "description": "A declarative template for an owner-installed executable. TogetherServer additionally validates the encoded file size, port conflicts, paths, and supported argument placeholders.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "revision",
+    "name",
+    "arguments",
+    "defaultGamePort",
+    "primaryProtocol",
+    "additionalPorts",
+    "logSource",
+    "commandTransport",
+    "statusProtocol"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^(?!.*\\.\\.)[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$"
+    },
+    "revision": { "$ref": "#/$defs/singleLine", "maxLength": 40 },
+    "name": { "$ref": "#/$defs/singleLine", "maxLength": 80 },
+    "arguments": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 512,
+        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]*$"
+      }
+    },
+    "defaultGamePort": { "$ref": "#/$defs/portNumber" },
+    "primaryProtocol": { "enum": ["TCP", "UDP"] },
+    "additionalPorts": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "$ref": "#/$defs/gamePort" }
+    },
+    "logSource": { "enum": ["Console", "File", "None"] },
+    "logFile": { "anyOf": [{ "$ref": "#/$defs/relativePath" }, { "type": "null" }] },
+    "commandTransport": { "enum": ["Stdin", "WindowsConsole", "Rcon", "None"] },
+    "stopCommand": { "anyOf": [{ "$ref": "#/$defs/stopLine" }, { "type": "null" }] },
+    "statusProtocol": { "enum": ["None", "TcpListener", "A2S", "MinecraftJava", "MinecraftBedrock"] },
+    "defaultManagementPort": { "anyOf": [{ "$ref": "#/$defs/portNumber" }, { "type": "null" }] },
+    "sourceUrl": {
+      "anyOf": [
+        { "type": "string", "maxLength": 512, "format": "uri", "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^?#\\s]+$" },
+        { "type": "null" }
+      ]
+    },
+    "testedVersion": { "anyOf": [{ "$ref": "#/$defs/singleLine", "maxLength": 100 }, { "type": "null" }] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "logSource": { "const": "File" } } },
+      "then": { "required": ["logFile"], "properties": { "logFile": { "$ref": "#/$defs/relativePath" } } },
+      "else": { "properties": { "logFile": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "commandTransport": { "const": "None" } } },
+      "then": { "properties": { "stopCommand": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "commandTransport": { "const": "Rcon" } } },
+      "else": { "properties": { "defaultManagementPort": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "statusProtocol": { "enum": ["TcpListener", "MinecraftJava"] } } },
+      "then": { "properties": { "primaryProtocol": { "const": "TCP" } } }
+    },
+    {
+      "if": { "properties": { "statusProtocol": { "enum": ["A2S", "MinecraftBedrock"] } } },
+      "then": { "properties": { "primaryProtocol": { "const": "UDP" } } }
+    }
+  ],
+  "$defs": {
+    "portNumber": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+    "gamePort": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "port", "label"],
+      "properties": {
+        "protocol": { "enum": ["TCP", "UDP"] },
+        "port": { "$ref": "#/$defs/portNumber" },
+        "label": { "$ref": "#/$defs/singleLine", "maxLength": 64 },
+        "family": { "enum": ["Any", "IPv4", "IPv6"], "default": "Any" }
+      }
+    },
+    "singleLine": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?=.*\\S)[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+$"
+    },
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^(?:[^/\\\\:*?\"<>|\\u0000-\\u001F]+/)*[^/\\\\:*?\"<>|\\u0000-\\u001F]+$"
+    },
+    "stopLine": {
+      "$ref": "#/$defs/singleLine",
+      "maxLength": 128,
+      "pattern": "^[^{};|<>`]+$"
+    }
+  }
+}

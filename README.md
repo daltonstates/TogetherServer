@@ -58,7 +58,7 @@ in [getting started](docs/guides/getting-started.md).
 | Minecraft Bedrock | Built-in preview, fixture-tested. Real-game acceptance remains open. |
 | Factorio | Preview using a managed copy of an owner-selected save. Real-game acceptance remains open. |
 | Terraria | Preview using a managed world copy. Player count is unavailable, so Friend and automatic Stop stay blocked. |
-| Custom game | Advanced local PowerShell scripts. Guarded remote Stop needs testing of that exact setup by the owner. |
+| Custom game | Choose an installed executable or import a community server template. View output and send supported game commands in Host mode. Advanced PowerShell scripts remain available. |
 
 See [game setup and limitations](docs/guides/games.md) for installation paths,
 add-on support, and the checks still needed for each game. Game binaries are

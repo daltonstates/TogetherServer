@@ -6,6 +6,7 @@ import type { Profile } from '../../GameProfile'
 import { readProtectedDraft, clearProtectedDraft, saveProtectedDraft } from '../../protectedUiDrafts'
 import { serializeProtectedSetupDraft } from '../../setupDraft'
 import type { ConfirmationOptions } from '../../Confirmation'
+import { newServerTemplate } from '../../serverTemplates'
 
 vi.mock('../../protectedUiDrafts', () => ({ readProtectedDraft: vi.fn(), clearProtectedDraft: vi.fn(), saveProtectedDraft: vi.fn() }))
 const id = '11111111-1111-4111-8111-111111111111', nextId = '22222222-2222-4222-8222-222222222222'
@@ -40,6 +41,47 @@ afterEach(() => {
 })
 
 describe('Host setup continuity and imports', () => {
+  it('imports a Custom executable draft and saves its RCON password separately before explicit Start', async () => {
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue(nextId)
+    const template = { ...newServerTemplate(nextId, 28990).template, name: 'Fixture server',
+      commandTransport: 'Rcon', defaultManagementPort: 28991, arguments: ['--port={gamePort}'] }
+    const snapshot = { ...host([]), evidence: 'Synthetic Host state', runs: [] }
+    const mutations: { path: string; body: unknown }[] = []
+    let saved = snapshot
+    const ok = { ok: true, code: 'Done', message: 'Done' }
+    vi.mocked(fetch).mockImplementation(async (input, request) => {
+      const path = String(input)
+      if (!request?.method || request.method === 'GET') return json({ installations: [], worlds: [] })
+      const body: unknown = request.body ? JSON.parse(String(request.body)) : undefined
+      mutations.push({ path, body })
+      if (path === '/api/local/server-templates/import') return json({ ...ok, template })
+      if (path === '/api/local/server-templates/export' || path.endsWith('/template-rcon-password')) return json(ok)
+      if (path === '/api/local/settings') saved = { ...snapshot, settings: body as Settings }
+      return json({ ...ok, snapshot: saved })
+    })
+    const hook = renderHook(() => useHostSetup(options(snapshot)))
+    act(() => hook.result.current.synchronizeHostSnapshot(snapshot))
+    act(() => hook.result.current.addProfile())
+    act(() => hook.result.current.changeGameKind(hook.result.current.editedProfile!, 'Custom'))
+    expect(hook.result.current.editedProfile?.customExecutable?.template.commandTransport).toBe('None')
+    await act(async () => hook.result.current.importServerTemplate(hook.result.current.editedProfile!))
+    expect(hook.result.current.editedProfile).toMatchObject({ gamePort: 28990, customExecutable: { managementPort: 28991, template } })
+    expect(mutations).toEqual([{ path: '/api/local/server-templates/import', body: undefined }])
+    act(() => {
+      hook.result.current.updateProfile(nextId, { name: 'Fixture night', serverName: 'Fixture night', worldId: 'fixture-world',
+        worldDirectory: 'C:\\synthetic\\save', executablePath: 'C:\\synthetic\\server.exe' })
+      hook.result.current.setPassword(nextId, 'synthetic RCON secret')
+    })
+    await act(async () => hook.result.current.exportServerTemplate(hook.result.current.editedProfile!))
+    expect(JSON.stringify(mutations[1].body)).not.toMatch(/secret|workingDirectory|executablePath|worldDirectory/u)
+    await act(async () => hook.result.current.saveSetup(true))
+    expect(mutations.slice(2).map(entry => entry.path)).toEqual(['/api/local/settings', `/api/local/profiles/${nextId}/template-rcon-password`,
+      `/api/local/profiles/${nextId}/start`])
+    expect(JSON.stringify(mutations[2].body)).not.toContain('synthetic RCON secret')
+    expect((mutations[2].body as Settings).profiles[0].customExecutable?.workingDirectory).toBe('C:\\synthetic\\save')
+    expect(mutations[3].body).toEqual({ password: 'synthetic RCON secret' })
+  })
+
   it.each(['field', 'action'])('opens setup on a meaningful %s and returns focus to its opener', async target => {
     const opts = options(host())
     vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) {

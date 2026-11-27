@@ -8,7 +8,7 @@ import { hasRepeatedPlayerCountFailure, isPlayerCountObservationUnavailable } fr
 import { Icon } from './Icon'
 
 export type HostLifecycleSummaryProps = {
-  profile: Pick<Profile, 'id' | 'name' | 'kind' | 'maintenance'>
+  profile: Pick<Profile, 'id' | 'name' | 'kind' | 'maintenance' | 'customExecutable'>
   run: Run | null
   nowMs: number
   startGate: { allowed: boolean; reason?: string | null }
@@ -32,8 +32,9 @@ export function hostLifecycleView({ profile, run, nowMs, startGate, lifecycleBlo
   const phases: Record<string, string> = {
     Offline: 'Offline', Starting: 'Starting · Please wait',
     'Process running': 'Starting · Waiting for the game',
-    Listening: 'Listening · Game not confirmed ready',
-    Ready: profile.kind === 'Fixture' ? 'Test server ready · Test data only' : profile.kind === 'Custom'
+    Running: 'Running · Process confirmed',
+    Listening: observed?.playerObservationSource === 'CustomStatusAnswered' ? 'Local game query answered' : 'Listening · Game not confirmed ready',
+    Ready: profile.kind === 'Fixture' ? 'Test server ready · Test data only' : profile.kind === 'Custom' && !profile.customExecutable
       ? 'Ready · Reported by your script' : 'Ready on this PC',
     Stopping: 'Stopping · Please wait', Failed: 'Failed · Review needed', Unknown: 'Unknown · Review needed'
   }
@@ -58,7 +59,11 @@ export function hostLifecycleView({ profile, run, nowMs, startGate, lifecycleBlo
       : navigate('overview', 'Review server setup', startGate.reason || 'Fix the setup warning before starting.')
     case 'Starting': return navigate('overview', 'Review startup', 'Wait for the game to start, or check its logs.')
     case 'Process running': return navigate('overview', 'Review startup', 'The server process has started. Waiting for the game to report ready.')
-    case 'Listening': return navigate('overview', 'Review connection details', 'The server is listening on this PC. Readiness, player count, and joining still need checking.')
+    case 'Running': return navigate('overview', 'Open server overview', 'The server process is running. Check readiness in the game.')
+    case 'Listening': return navigate('overview', 'Review connection details',
+      observed.playerObservationSource === 'CustomStatusAnswered'
+        ? 'The configured game query answered on this PC. Check readiness by joining the game.'
+        : 'The server is listening on this PC. Readiness, player count, and joining still need checking.')
     case 'Stopping': return navigate('overview', 'Review Stop', 'Wait for the server to stop. You still need to check the save in the game.')
     case 'Ready': {
       const players = playerCountAvailability(observed, nowMs)

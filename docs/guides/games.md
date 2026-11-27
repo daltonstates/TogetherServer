@@ -106,6 +106,31 @@ requires owner review before Start. Displayed versions and add-on inventories
 do not establish real add-on loading or client compatibility; test them in
 the actual game.
 
+## Custom game with an installed executable
+
+Choose **Custom game** and **Server executable** in the Host setup. Choose the
+installed dedicated server, its working and save folders, and its game ports.
+Use **Import template** to fill in portable defaults, or enter one launch
+argument per line. Review the resolved launch before saving and starting.
+
+The **Logs** tab can show stdout and stderr, or follow a configured log file in
+the working folder from the beginning of the managed run. Select stdin, a
+Windows console, or compatible RCON to send game commands from this tab. RCON
+needs the game configured with the same password and an IPv4 loopback-only
+management listener owned by the running server. Save its password in setup.
+Keep that port private.
+
+When the template provides a graceful Stop command, the Host's Stop action
+sends it and waits for the exact executable to exit. If the process exits
+unexpectedly, check for any remaining server processes before archiving the
+session. A game status query can show a player count. Executable Custom counts
+are display-only, so Friend and automatic Stop stay unavailable.
+
+Use **Export template** to share the portable setup. The file contains template
+defaults and leaves the installed executable, local folders, and passwords for
+each Host to provide. See the [authoring guide](../development/server-templates.md)
+for the supported options and contribution steps.
+
 ## Custom game scripts
 
 Choose **Custom game** for an advanced local-owner profile. Set the game and

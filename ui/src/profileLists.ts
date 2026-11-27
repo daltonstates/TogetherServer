@@ -1,7 +1,7 @@
 import type { FriendSnapshot } from './contracts'
 
 export function isActiveProfile(state: string | undefined): boolean {
-  return ['Ready', 'Starting', 'Stopping', 'Listening', 'Process running', 'World copy in progress'].includes(state ?? '')
+  return ['Ready', 'Starting', 'Stopping', 'Listening', 'Process running', 'Running', 'World copy in progress'].includes(state ?? '')
 }
 
 // Ordering is a view preference. It never changes settings, selection or authorization.

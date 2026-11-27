@@ -16,7 +16,7 @@ type DataRecoveryPanelProps = {
   onAcknowledge: () => void
   onSwitchToHost: () => void
   onStopRecordedRun: (profileId: string) => void
-  onForgetRecordedRun: (profileId: string) => void
+  onForgetRecordedRun: (profileId: string, operationId?: string) => void
 }
 
 export function DataRecoveryPanel({ recovery, mode, runs, configuredProfileIds, pending, confirmed,
@@ -33,15 +33,19 @@ export function DataRecoveryPanel({ recovery, mode, runs, configuredProfileIds, 
   if (current.current.guard !== guard) current.current = { guard, revision: current.current.revision + 1 }
 
   const forget = async (profileId: string) => {
-    if (inFlight.current || pending || mode !== 'Host' || configuredProfileIds.includes(profileId) ||
-      !runs.some(run => run.profileId === profileId && run.state === 'Failed')) return
+    const run = runs.find(item => item.profileId === profileId && item.state === 'Failed')
+    if (inFlight.current || pending || mode !== 'Host' || configuredProfileIds.includes(profileId) || !run) return
     const revision = current.current.revision
     inFlight.current = true
     try {
       if (await confirm({ title: 'Forget stopped session',
-        description: 'Forget this saved session only if TogetherServer confirms that its server process is no longer running?',
-        confirmLabel: 'Forget stopped session', destructive: true }) && current.current.revision === revision)
-        onForgetRecordedRun(profileId)
+        description: run.runOperationId
+          ? 'Confirm the dedicated server and any child processes have stopped before releasing this world.'
+          : 'Forget this saved session only if TogetherServer confirms that its server process is no longer running?',
+        confirmLabel: 'Forget stopped session', destructive: true }) && current.current.revision === revision) {
+        if (run.runOperationId) onForgetRecordedRun(profileId, run.runOperationId)
+        else onForgetRecordedRun(profileId)
+      }
     } finally { inFlight.current = false }
   }
 
@@ -69,7 +73,7 @@ export function DataRecoveryPanel({ recovery, mode, runs, configuredProfileIds, 
       {orphanedRuns.map(run => <div className="recovery-run" key={run.profileId}>
         <div><strong>{run.profileId}</strong><span>{run.state} - {run.detail}</span></div>
         <div className="actions">
-          {['Process running', 'Starting', 'Listening', 'Ready'].includes(run.state) && <Button disabled={!!pending}
+          {['Process running', 'Starting', 'Listening', 'Ready', 'Running'].includes(run.state) && <Button disabled={!!pending}
             onClick={() => onStopRecordedRun(run.profileId)}>
             {pending === `recovery-stop-${run.profileId}` ? 'Stopping...' : 'Stop recorded server'}
           </Button>}

@@ -34,7 +34,8 @@ public sealed record ServerLogResult(bool Ok, string Code, string Message,
     string? Cursor, bool HasMore);
 
 internal sealed record ManagedServerLogSource(Guid ProfileId, string Kind,
-    Guid? OperationId, string? LogPath, string State, DateTimeOffset? EndedUtc = null);
+    Guid? OperationId, string? LogPath, string State, DateTimeOffset? EndedUtc = null,
+    bool CustomCapturedLog = false);
 
 internal static class ServerLogQueryParser
 {
@@ -84,17 +85,21 @@ public sealed class ServerLogService
     private readonly LocalData data;
     private readonly HostManager manager;
     private readonly IReadOnlyDictionary<string, IServerLogAdapter> adapters;
+    private readonly IServerLogAdapter capturedConsole;
 
     public ServerLogService(LocalData data, HostManager manager)
     {
         this.data = data;
         this.manager = manager;
         var cursors = new ServerLogCursorProtector();
+        capturedConsole = new CapturedServerLogAdapter(cursors);
         adapters = new Dictionary<string, IServerLogAdapter>(StringComparer.Ordinal)
         {
             [GameKinds.Valheim] = new ValheimServerLogAdapter(cursors),
             [GameKinds.MinecraftJava] = new MinecraftServerLogAdapter(GameKinds.MinecraftJava, cursors),
-            [GameKinds.MinecraftBedrock] = new MinecraftServerLogAdapter(GameKinds.MinecraftBedrock, cursors)
+            [GameKinds.MinecraftBedrock] = new MinecraftServerLogAdapter(GameKinds.MinecraftBedrock, cursors),
+            [GameKinds.Terraria] = capturedConsole,
+            [GameKinds.Factorio] = new ValheimServerLogAdapter(cursors)
         };
     }
 
@@ -124,7 +129,9 @@ public sealed class ServerLogService
             return new(false, "LogSourceIdentityMismatch",
                 "The saved profile and exact managed-run identity do not agree.",
                 ServerLogSourceStates.Unavailable, source.OperationId?.ToString("N"), [], null, false);
-        if (!adapters.TryGetValue(source.Kind, out var adapter))
+        var adapter = source.CustomCapturedLog ? capturedConsole : adapters.GetValueOrDefault(source.Kind);
+        if (adapter is null || audience == ServerLogAudience.Friend &&
+            source.Kind is GameKinds.Terraria or GameKinds.Factorio)
             return new(false, "UnsupportedLogSource",
                 $"{source.Kind} logs are not supported in this version.",
                 ServerLogSourceStates.Unsupported, source.OperationId?.ToString("N"), [], null, false);
@@ -412,6 +419,18 @@ internal sealed class MinecraftServerLogAdapter(string kind, ServerLogCursorProt
         if (!MinecraftCapturedLogFrame.TryDecode(line, out var captured) || captured is null)
             return MinecraftLogPresentation.Invalid(truncated, audience);
         return MinecraftLogPresentation.Parse(captured, kind, truncated, audience);
+    }
+}
+
+internal sealed class CapturedServerLogAdapter(ServerLogCursorProtector cursors) : OwnedRunLogAdapter(cursors)
+{
+    protected override ServerLogRecord Parse(ReadOnlySpan<byte> line, bool truncated,
+        ServerLogAudience audience)
+    {
+        if (!MinecraftCapturedLogFrame.TryDecode(line, out var captured) || captured is null)
+            return MinecraftLogPresentation.Invalid(truncated, audience);
+        var result = ServerLogSanitizer.ParseValheim(captured.Message, truncated || captured.Truncated, audience);
+        return result with { TimestampUtc = captured.CapturedUtc, Stream = captured.Stream };
     }
 }
 

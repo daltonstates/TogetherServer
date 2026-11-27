@@ -50,7 +50,7 @@ import { DismissibleNotice } from './DismissibleNotice'
 import { OwnerDiagnostics } from './OwnerDiagnostics'
 import { PaneErrorBoundary } from './PaneErrorBoundary'
 import { PlayersPanel, playerCountAvailability } from './PlayersPanel'
-import { isPlayerCountObservationUnavailable, publicPlayerCount } from './playerCountPresentation'
+import { customDisplayOnlyCount, isPlayerCountObservationUnavailable, publicPlayerCount } from './playerCountPresentation'
 import { RecentSessions } from './RecentSessions'
 import { allServerRows } from './AllServerOverview'
 import { WorldLoadRehearsalPanel, parseWorldLoadResult } from './WorldLoadRehearsal'
@@ -77,6 +77,7 @@ import { Icon, type IconName } from './Icon'
 import { ServerReadiness, currentOutsideResult, type PortDiagnostics, type InternetRouteCheck } from './ServerReadiness'
 import { FriendStartConnectionNotice, HostStartConnectionNotice } from './StartConnectionNotice'
 import { ServerLogViewer, friendLogAvailability } from './ServerLogViewer'
+import { OwnerGameConsole } from './OwnerGameConsole'
 import { ServerChat, ServerChatCardSummary, type ChatDraftState } from './ServerChat'
 import { ServerFilesPanel } from './ServerFilesPanel'
 import { ServerSettingsWorkspace, type EditorRecoveryRequest } from './ServerSettingsWorkspace'
@@ -198,7 +199,7 @@ function FriendStopBlockers({ snapshot, profile }: { snapshot: FriendSnapshot; p
 }
 
 function statusTone(state: string) {
-  if (['Ready', 'Connected', 'Process running'].includes(state)) return 'running'
+  if (['Ready', 'Connected', 'Process running', 'Running'].includes(state)) return 'running'
   if (['Failed', 'Revoked'].includes(state)) return 'error'
   if (['Disabled', 'Starting', 'Listening', 'World copy in progress', 'Stopping', 'Access expired'].includes(state)) return 'paused'
   if (state === 'Offline') return 'offline'
@@ -601,6 +602,7 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
     draft, dirty, passwords, customScripts, customScriptsSaved, customScriptsLoading, discovery,
     minecraftDiscovery, minecraftTerms, sourceRoots, showSetup, setupStep, minecraftSetupMode,
     showPasswords, editedProfile, setupIssues, stepIssues, customScriptsChanged, setupRef,
+    templateRconConfigured, rconStartBlocked, browseCustomExecutable, changeCustomMode, importServerTemplate, exportServerTemplate,
     sensitiveDraft, acceptSavedSettings, setDraftIfClean, syncControlPolicy, syncDetectedPublicIp,
     synchronizeHostSnapshot, resetForMode, saveSetup, updateProfile, editCustomScripts, updateCustomPort,
     addCustomPort, removeCustomPort, browseCustomDirectory, browseFactorio, browseTerraria, applyMinecraftInstallation, scanMinecraft,
@@ -778,7 +780,8 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
     const count = run ? playerCountAvailability(run, Date.now()).count : null
     const players = count !== null ? `${count} player${count === 1 ? '' : 's'}` : 'Player count unavailable'
     return confirm({ title: `${action} ${profile?.name ?? 'this server'}?`, confirmLabel: `${action} server`, destructive: true,
-      description: `${players}. Players will be disconnected. TogetherServer asks the game to save and stop, but cannot confirm every save.${action === 'Restart' ? '\nChoose Safe restart to make a backup before starting again.' : ''}` })
+      description: profile?.customExecutable ? `${players}. TogetherServer sends the configured Stop command. Test that the game saves as expected.` :
+        `${players}. Players will be disconnected. TogetherServer asks the game to save and stop, but cannot confirm every save.${action === 'Restart' ? '\nChoose Safe restart to make a backup before starting again.' : ''}` })
   }
 
   const clearNotificationActivity = () => {
@@ -1407,6 +1410,10 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
     const source = snapshot?.mode === 'Host' ? originalLocalServer(profile, snapshot.settings.profiles) : null
     await run(`start-${profile.id}`, `/api/local/profiles/${source?.id ?? profile.id}/start`, 'POST')
   }
+  const forgetRecordedRun = (profileId: string, operationId?: string) => {
+    const query = operationId ? `?confirmedCustomExitOperationId=${encodeURIComponent(operationId)}` : ''
+    void run(`recovery-forget-${profileId}`, `/api/local/profiles/${profileId}/forget${query}`, 'POST')
+  }
   const loadBackups = async (profileId: string) => {
     const announce = !pending
     if (announce) setPending(`backups-${profileId}`)
@@ -1960,7 +1967,7 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
   const visibleServerAccessProfiles = savedProfiles.filter(profile => !normalizedServerSearch ||
     `${profile.name} ${profileGameLabel(profile)}`.toLocaleLowerCase().includes(normalizedServerSearch))
   const directory = directoryWithSnapshot(serverDirectory, snapshot)
-  const activeRuns = directory.localServers.filter(run => ['Process running', 'Starting', 'Listening', 'Ready'].includes(run.state)).length
+  const activeRuns = directory.localServers.filter(run => ['Process running', 'Starting', 'Listening', 'Ready', 'Running'].includes(run.state)).length
   const currentRouteResult = !dirty && companion?.listenerActive
     ? currentOutsideResult(portDiagnostics?.control, internetRouteCheck) : null
   const previousRouteVerdict = !currentRouteResult &&
@@ -2152,7 +2159,7 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
         onClick={() => void switchMode('host')}>Review hosting on this PC</Button>}
       {snapshot?.mode === 'Host' && snapshot.runs.filter(item => item.state !== 'Offline').map(item => <div className="required-setup-safety-row" key={item.profileId}>
         <span>{snapshot.settings.profiles.find(profile => profile.id === item.profileId)?.name ?? 'Recorded server'} / {item.state}</span>
-        {['Process running', 'Starting', 'Listening', 'Ready', 'Stopping'].includes(item.state) ? <Button className="secondary" disabled={!!pending || item.state === 'Stopping'} onClick={async () => {
+        {['Process running', 'Starting', 'Listening', 'Ready', 'Running', 'Stopping'].includes(item.state) ? <Button className="secondary" disabled={!!pending || item.state === 'Stopping'} onClick={async () => {
           if (await confirmOwnerLifecycle(item.profileId, 'Stop')) void run(`stop-${item.profileId}`, `/api/local/profiles/${item.profileId}/stop`, 'POST')
         }}>Stop server</Button> : <small>Review this server in Recovery. TogetherServer cannot stop it until its identity is confirmed.</small>}</div>)}
       {dataRecovery && <DataRecoveryPanel recovery={dataRecovery} mode={snapshot?.mode ?? null}
@@ -2161,7 +2168,7 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
         pending={pending} confirmed={recoveryConfirmed} onConfirmedChange={setRecoveryConfirmed}
         onAcknowledge={() => void acknowledgeDataRecovery()} onSwitchToHost={() => void switchMode('host')}
         onStopRecordedRun={profileId => void run(`recovery-stop-${profileId}`, `/api/local/profiles/${profileId}/stop`, 'POST')}
-        onForgetRecordedRun={profileId => void run(`recovery-forget-${profileId}`, `/api/local/profiles/${profileId}/forget`, 'POST')} />}
+        onForgetRecordedRun={forgetRecordedRun} />}
     </details>} />{confirmationDialog}</>
 
   return <div className={appInstance?.isStaging ? 'shell app-shell staging-shell' : 'shell app-shell'}>
@@ -2230,7 +2237,7 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
         pending={pending} confirmed={recoveryConfirmed} onConfirmedChange={setRecoveryConfirmed}
         onAcknowledge={() => void acknowledgeDataRecovery()} onSwitchToHost={() => void switchMode('host')}
         onStopRecordedRun={profileId => void run(`recovery-stop-${profileId}`, `/api/local/profiles/${profileId}/stop`, 'POST')}
-        onForgetRecordedRun={profileId => void run(`recovery-forget-${profileId}`, `/api/local/profiles/${profileId}/forget`, 'POST')} /></PaneErrorBoundary>}
+        onForgetRecordedRun={forgetRecordedRun} /></PaneErrorBoundary>}
 
       {workspacePage === 'host' && snapshot?.mode === 'Host' && snapshot.startupRecovery &&
         <StartupRecoveryNotice recovery={snapshot.startupRecovery} profiles={savedProfiles} busy={!!pending || dirty}
@@ -2473,7 +2480,13 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
               const sharingStatus = snapshot.runs.find(run => run.profileId === sharingProfile.id)
               const startPending = pending === `start-${profile.id}`
               const startup = serverStartupStage({ ...status, requestPending: startPending })
+              const serverTemplate = profile.kind === 'Custom' ? profile.customExecutable?.template : undefined
+              const logsConfigured = serverTemplate ? serverTemplate.logSource !== 'None' :
+                ['Valheim', 'MinecraftJava', 'MinecraftBedrock', 'Factorio', 'Terraria'].includes(profile.kind)
+              const consoleConfigured = !!serverTemplate && serverTemplate.commandTransport !== 'None'
+              const stopUnavailable = !!serverTemplate && !serverTemplate.stopCommand
               const count = status ? playerCountAvailability(status, nowMs).count : null
+              const displayOnlyCount = status ? customDisplayOnlyCount(status, nowMs) : null
               const workProfileId = currentOperationProfile.current[pending] ?? savedProfiles.find(item => pending.includes(item.id))?.id
               const profileWorkBusy = !!pending && (!workProfileId || workProfileId === profile.id)
               const certification = snapshot.customCertifications?.[profile.id]
@@ -2503,7 +2516,7 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
                 <div className="server-command-header">
                   <div className="profile-top"><div className="server-identity"><h3>{profile.name}</h3><p>{profileGameLabel(profile)} · {profile.worldId}</p></div>
                     <div className="server-current-state"><span className={`status ${isPlayerCountObservationUnavailable(status) ? '' : statusTone(status?.state ?? 'Unknown')}`}>{(pending === `start-${profile.id}` || pending === `stop-${profile.id}` || pending === `restart-${profile.id}`) && <Icon name="loader" />}{startup ? 'Starting' : isPlayerCountObservationUnavailable(status) ? 'Status unavailable' : status?.state === 'Process running' ? 'Starting' : status?.state ?? 'Unknown'}</span>
-                      {['Ready', 'Listening'].includes(status?.state ?? '') && <Button className="text-button server-player-link" onClick={() => selectHostTab('players')}><Icon name="users" />{count === null ? 'Players unknown' : `${count}${status?.maxPlayers !== null && status?.maxPlayers !== undefined ? ` / ${status.maxPlayers}` : ''} online`}</Button>}
+                      {['Ready', 'Listening'].includes(status?.state ?? '') && <Button className="text-button server-player-link" onClick={() => selectHostTab('players')}><Icon name="users" />{count === null ? displayOnlyCount === null ? 'Players unknown' : `${displayOnlyCount} online · Display only` : `${count}${status?.maxPlayers !== null && status?.maxPlayers !== undefined ? ` / ${status.maxPlayers}` : ''} online`}</Button>}
                       {count === 0 && <ServerCountdown deadline={status?.autoShutdownAtUtc ?? null} nowMs={nowMs} />}
                     </div>
                   </div>
@@ -2512,16 +2525,17 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
                       if ([...draftGuards.current].some(([key, guard]) => key !== 'chat' && (guard.dirty || guard.saving))) return
                       void startLocalProfile(profile)
                     }}>{pending === `start-${profile.id}` ? <><Icon name="loader" /><span>Starting…</span></> : <><Icon name="play" /><span>Start server</span></>}</Button>}
-                    {!startPending && (startup === 'game' || ['Process running', 'Starting', 'Listening', 'Ready', 'Stopping'].includes(status?.state ?? '') || pending === `stop-${profile.id}`) && <Button className="server-primary-action" disabled={!!pending || dirty || status?.state === 'Stopping'} onClick={async () => { if (!await confirmOwnerLifecycle(profile.id, 'Stop')) return; hideConnectionDetails(addressKey); hideConnectionDetails(passwordKey); void run(`stop-${profile.id}`, `/api/local/profiles/${profile.id}/stop`, 'POST') }}>{pending === `stop-${profile.id}` || status?.state === 'Stopping' ? <><Icon name="loader" /><span>Stopping…</span></> : <><Icon name="stop" /><span>Stop server</span></>}</Button>}
+                    {!startPending && !stopUnavailable && (startup === 'game' || ['Process running', 'Starting', 'Listening', 'Ready', 'Running', 'Stopping'].includes(status?.state ?? '') || pending === `stop-${profile.id}`) && <Button className="server-primary-action" disabled={!!pending || dirty || status?.state === 'Stopping'} onClick={async () => { if (!await confirmOwnerLifecycle(profile.id, 'Stop')) return; hideConnectionDetails(addressKey); hideConnectionDetails(passwordKey); void run(`stop-${profile.id}`, `/api/local/profiles/${profile.id}/stop`, 'POST') }}>{pending === `stop-${profile.id}` || status?.state === 'Stopping' ? <><Icon name="loader" /><span>Stopping…</span></> : <><Icon name="stop" /><span>Stop server</span></>}</Button>}
                     {!startup && ['Unknown', 'Failed'].includes(status?.state ?? 'Unknown') && <Button className="secondary" onClick={() => selectHostTab('logs')}><Icon name="warning" />Review server</Button>}
                     <Button className="secondary server-invite-button" disabled={!!pending || dirty || !friendAppAddress} onClick={() => void changeScope(() => { setHostServerTab('overview'); setUiPreferences(current => ({ ...current, serverTabs: { ...current.serverTabs, [profile.id]: 'overview' } })); void inviteFriend(profile.id) })}><Icon name="invite" /><span>Invite friends</span></Button>
                     <Button className="secondary icon-button" aria-label="More server actions" title="More server actions" onClick={() => setServerToolsProfileId(profile.id)}><Icon name="more" /></Button>
                   </div>
                   <ServerStartupProgress {...status} requestPending={startPending}
-                    logEndpoint={['Valheim', 'MinecraftJava', 'MinecraftBedrock'].includes(profile.kind) ? `/api/local/profiles/${profile.id}/logs` : undefined}
+                    logEndpoint={logsConfigured ? `/api/local/profiles/${profile.id}/logs` : undefined}
                     showConsole={hostServerTab !== 'logs'}
-                    onOpenLogs={['Valheim', 'MinecraftJava', 'MinecraftBedrock'].includes(profile.kind) ? () => selectHostTab('logs') : undefined} />
+                    onOpenLogs={logsConfigured ? () => selectHostTab('logs') : undefined} />
                   {!startup && status && !['Offline', 'Ready'].includes(status.state) && !isPlayerCountObservationUnavailable(status) && <p className="server-progress" role="status">{status.detail}</p>}
+                  {stopUnavailable && status?.processId && status.state !== 'Offline' && <p className="helper-text">Managed Stop is unavailable. To shut down, use the game server’s own controls.</p>}
                   {dirty && <DismissibleNotice scope={connectionKey} as="p" className="inline-blocker">Save or cancel setup changes first.</DismissibleNotice>}
                   {!friendAppAddress && <DismissibleNotice scope={connectionKey} as="p" className="inline-blocker">Set this PC’s address before inviting friends. <Button className="text-button" onClick={() => openHostSettings('network')}>Network</Button></DismissibleNotice>}
                   {!dirty && hasUnsavedServerEdits && <DismissibleNotice scope={connectionKey} as="p" className="inline-blocker">Save or discard file changes before starting.</DismissibleNotice>}
@@ -2563,8 +2577,12 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
                   {shownBackupStatus?.lastFailureUtc && (!shownBackupStatus.lastSuccessfulUtc || Date.parse(shownBackupStatus.lastFailureUtc) > Date.parse(shownBackupStatus.lastSuccessfulUtc)) && <DismissibleNotice scope={connectionKey} noticeKey={shownBackupStatus.lastFailureUtc} as="p" className="inline-blocker" role="status"><Icon name="warning" />The latest backup attempt failed. <Button className="text-button" onClick={() => selectHostTab('backups')}>Review backups</Button></DismissibleNotice>}
                 </>}
                 {hostServerTab === 'logs' && <PaneErrorBoundary title="Server logs" resetKey={profile.id}><ServerLogViewer endpoint={`/api/local/profiles/${profile.id}/logs`}
+                  unsupported={serverTemplate && !logsConfigured ? { code: 'TemplateLogsNotConfigured', message: 'This template has no log source configured.' } : undefined}
+                  expectedRunId={serverTemplate && status?.state !== 'Failed' ? status?.runOperationId ?? undefined : undefined}
                   onNavigateIssue={destination => destination === 'health' ? void run(`health-${profile.id}`, `/api/local/profiles/${profile.id}/health`, 'POST') : selectHostTab('files')}
-                  visible={workspacePage === 'host' && hostServerTab === 'logs'} /></PaneErrorBoundary>}
+                  visible={workspacePage === 'host' && hostServerTab === 'logs'} />
+                  {consoleConfigured && workspacePage === 'host' && <OwnerGameConsole profileId={profile.id} run={status} busy={!!pending || dirty || !!dataRecovery?.lifecycleBlocked} />}
+                </PaneErrorBoundary>}
                 {hostServerTab === 'chat' && <PaneErrorBoundary title="Server chat" resetKey={profile.id}>
                   <ServerChat profileId={profile.id} host quietMode={uiPreferences.quietMode} onDraftStateChange={keepChatGuard} visible={workspacePage === 'host' && hostServerTab === 'chat'} />
                 </PaneErrorBoundary>}
@@ -2657,7 +2675,7 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
 
 
                 {hostServerTab === 'overview' && status?.state === 'Ready' && !detectedGameIp && <div className="next-action"><span>Your public game address is not available yet.</span><Button className="text-button" onClick={() => openHostSettings('network')}>Check connection</Button></div>}
-                {hostServerTab === 'setup' && profile.kind === 'Custom' && <div className="custom-certification">
+                {hostServerTab === 'setup' && profile.kind === 'Custom' && !serverTemplate && <div className="custom-certification">
                   <div><strong>Custom server control test</strong><span className={`pill ${certification?.certified ? 'certified' : ''}`}>{certification?.certified ? 'Remote-ready' : certification?.inProgress ? 'Test in progress' : 'Not tested'}</span></div>
                   <p>{certification?.message ?? 'Complete the control test before Friends or the idle timer can stop, restart, or switch this server.'}</p>
                   {certification?.onlinePlayers != null && <small>Latest test result: {certification.onlinePlayers} player{certification.onlinePlayers === 1 ? '' : 's'} online.</small>}
@@ -2679,15 +2697,19 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
                   onClose={() => setServerToolsProfileId('')} footer={<Button className="secondary" disabled={!!pending} onClick={() => setServerToolsProfileId('')}>Done</Button>}>
 
                   <div className="server-tools-menu actions">
-                    {status?.state === 'Ready' && <Button className="secondary" disabled={!!pending || dirty || dataRecovery?.lifecycleBlocked} title={dataRecovery?.lifecycleBlocked ? 'Resolve the local data recovery warning first.' : undefined} onClick={async () => { if (!await confirmOwnerLifecycle(profile.id, 'Restart')) return; hideConnectionDetails(addressKey); hideConnectionDetails(passwordKey); void run(`restart-${profile.id}`, `/api/local/profiles/${profile.id}/restart`, 'POST') }}><Icon name={pending === `restart-${profile.id}` ? 'loader' : 'refresh'} />{pending === `restart-${profile.id}` ? 'Restarting…' : 'Restart server'}</Button>}
-                    {status?.state === 'Ready' && <Button className="secondary" disabled={!!pending || dirty || dataRecovery?.lifecycleBlocked} onClick={() => void safeRestart(profile.id)}><Icon name={pending === `safe-restart-${profile.id}` ? 'loader' : 'archive'} />{pending === `safe-restart-${profile.id}` ? 'Safely restarting…' : 'Back up and restart'}</Button>}
+                    {!stopUnavailable && (status?.state === 'Ready' || !!serverTemplate && ['Listening', 'Running'].includes(status?.state ?? '')) && <Button className="secondary" disabled={!!pending || dirty || dataRecovery?.lifecycleBlocked} title={dataRecovery?.lifecycleBlocked ? 'Resolve the local data recovery warning first.' : undefined} onClick={async () => { if (!await confirmOwnerLifecycle(profile.id, 'Restart')) return; hideConnectionDetails(addressKey); hideConnectionDetails(passwordKey); void run(`restart-${profile.id}`, `/api/local/profiles/${profile.id}/restart`, 'POST') }}><Icon name={pending === `restart-${profile.id}` ? 'loader' : 'refresh'} />{pending === `restart-${profile.id}` ? 'Restarting…' : 'Restart server'}</Button>}
+                    {status?.state === 'Ready' && !serverTemplate && <Button className="secondary" disabled={!!pending || dirty || dataRecovery?.lifecycleBlocked} onClick={() => void safeRestart(profile.id)}><Icon name={pending === `safe-restart-${profile.id}` ? 'loader' : 'archive'} />{pending === `safe-restart-${profile.id}` ? 'Safely restarting…' : 'Back up and restart'}</Button>}
                     <Button className="secondary" disabled={!!pending || status?.state !== 'Offline'} onClick={() => openSetup(profile.id)}><Icon name="settings" />Edit setup</Button><Button className="secondary" onClick={() => openHostSettings('network')}><Icon name="link" />Network</Button><Button className="secondary" disabled={!!pending || dirty} onClick={() => void run(profile.id, `/api/local/profiles/${profile.id}/health`, 'POST')}><Icon name="refresh" />Check server health</Button>
                     <Button className="secondary" onClick={() => openHostSettings('access', profile.id)}><Icon name="users" />Friend access</Button>
-                    {profile.kind === 'Custom' && <Button className="text-button" onClick={() => selectHostTab('setup')}>Review Custom control test</Button>}
+                    {profile.kind === 'Custom' && !serverTemplate && <Button className="text-button" onClick={() => selectHostTab('setup')}>Review Custom control test</Button>}
                     <Button className="secondary" onClick={() => setServerNotification({ id: profile.id, name: profile.name })}><Icon name="bell" />Server notifications</Button>
-                    {status?.state === 'Failed' && <Button className="text-button" disabled={!!pending || dirty} onClick={async () => {
-                      if (await confirm({ title: 'Archive this session?', confirmLabel: 'Archive session', description: 'TogetherServer must confirm that this server has stopped.' }))
-                        void run(profile.id, `/api/local/profiles/${profile.id}/forget`, 'POST')
+                    {status?.state === 'Failed' && <Button className="text-button" disabled={!!pending || dirty || !!serverTemplate && !status.runOperationId} onClick={async () => {
+                      const archiveRunId = status.runOperationId
+                      if (serverTemplate && !archiveRunId) return
+                      if (await confirm({ title: 'Archive this session?', confirmLabel: 'Archive session', description: serverTemplate
+                        ? 'Confirm the dedicated server and any child processes have stopped before releasing this world.'
+                        : 'TogetherServer must confirm that this server has stopped.' }))
+                        void run(profile.id, `/api/local/profiles/${profile.id}/forget${serverTemplate ? `?confirmedCustomExitOperationId=${archiveRunId}` : ''}`, 'POST')
                     }}>Archive stopped session</Button>}</div>
                   {pending && <p className="helper-text" role="status">Completing the current action…</p>}
                   {dirty && <DismissibleNotice scope={connectionKey} as="p" className="warning-text">Save or cancel setup changes before using server tools.</DismissibleNotice>}
@@ -2746,6 +2768,7 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
           showPasswords={showPasswords} minecraftSetupMode={minecraftSetupMode} minecraftTerms={minecraftTerms}
           customScripts={customScripts} customScriptsSaved={customScriptsSaved}
           customScriptsLoading={customScriptsLoading} customScriptsChanged={customScriptsChanged}
+          templateRconConfigured={templateRconConfigured} rconStartBlocked={rconStartBlocked}
           dataRecoveryBlocked={!!dataRecovery?.lifecycleBlocked} freshWorldsOnly={appInstance?.freshWorldsOnly ?? false} onCancel={cancelSetup}
           onFinishLater={finishSetupLater} onAddProfile={addProfile} onStepChange={setSetupStep}
           onReuseProfile={reuseProfile} setupDraftRecovery={setupDraftRecovery}
@@ -2757,7 +2780,9 @@ export function App({ developmentDemoControls }: { developmentDemoControls?: Rea
           onSourceRootChange={setSourceRoot}
           onPasswordChange={setPassword}
           onShowPasswordChange={setShowPassword}
-          onBrowseCustomDirectory={profile => void browseCustomDirectory(profile)}
+          onBrowseCustomDirectory={(profile, target) => void browseCustomDirectory(profile, target)}
+          onBrowseCustomExecutable={profile => void browseCustomExecutable(profile)} onChangeCustomMode={changeCustomMode}
+          onImportServerTemplate={profile => void importServerTemplate(profile)} onExportServerTemplate={profile => void exportServerTemplate(profile)}
           onBrowseFactorio={(profile, target) => void browseFactorio(profile, target)}
           onBrowseTerraria={(profile, target) => void browseTerraria(profile, target)}
           onMinecraftSetupModeChange={setMinecraftSetupModeFor}

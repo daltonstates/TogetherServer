@@ -24,6 +24,7 @@ const explanations: Record<string, string> = {
   Offline: 'The server is stopped. Start it when you are ready to play.',
   Starting: 'Starting the server. Waiting for the game to report ready.',
   'Process running': 'The server process has started. Waiting for the game to report ready.',
+  Running: 'The server process is running. Check readiness in the game.',
   Listening: 'The server is listening on this PC. Test joining in the game.',
   Ready: 'The game reports ready on this PC. Test joining from another PC.',
   Stopping: 'Waiting for the game to save and stop.',

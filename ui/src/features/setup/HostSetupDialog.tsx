@@ -18,6 +18,8 @@ import { customPortKey } from '../../setupDraft'
 import { setupPlannedPorts as plannedPorts, setupPortSuggestion, setupProfileChanges, setupSupport } from '../../setupImprovements'
 import { EditorDraftRecovery } from '../../editorProtectedDraft'
 import type { SetupImportReview } from '../../setupImportPreview'
+import { executableTemplateIssues } from '../../serverTemplates'
+import { CustomExecutableReview, CustomExecutableSetup, CustomExecutableWorld } from './CustomExecutableSetup'
 import '../../TaskFirstPages.css'
 import './HostSetupPolish.css'
 
@@ -35,7 +37,7 @@ function ConfiguredPortWarning({ profile, profiles, onApply, busy }: {
     <p>{ports} overlaps {warning.conflicts.map(conflict => conflict.name).join(', ')}. These servers cannot run at the same time.</p>
     {warning.patch ? <><small>Suggested: {plannedPorts({ ...profile, ...warning.patch }).map(port => `${port.protocol} ${port.port}`).join(', ')}. Ports are checked again when you start.</small>
       <Button className="secondary" disabled={busy} onClick={() => onApply(warning.patch!)}>Apply suggested ports</Button></> :
-      <small>Choose different ports in the advanced settings below.</small>}
+      <small>{profile.customExecutable ? 'Choose different ports in Server app.' : 'Choose different ports in the advanced settings below.'}</small>}
   </DismissibleNotice>
 }
 
@@ -79,14 +81,20 @@ export function getSetupIssues(profile: Profile, hasPassword: boolean, enteredPa
     if (!profile.worldId.trim() || !profile.worldDirectory.trim()) issues.push('Copy an existing Terraria world.')
     if (!profile.executablePath.trim()) issues.push('Choose owner-installed TerrariaServer.exe.')
   } else if (profile.kind === 'Custom') {
-    if (!profile.custom?.gameName.trim()) issues.push('Enter the game name.')
+    if (!(profile.customExecutable?.template.name ?? profile.custom?.gameName)?.trim()) issues.push('Enter the game name.')
     if (!profile.name.trim()) issues.push('Name this server.')
     if (!profile.worldId.trim()) issues.push('Enter a save/world key.')
-    if (!profile.worldDirectory.trim()) issues.push('Choose the game working and save directory.')
-    if (!customScriptsSaved && (!customScripts?.start.trim() || !customScripts?.status.trim() || !customScripts?.stop.trim()))
-      issues.push('Enter and save all three custom game scripts.')
-    if ((profile.custom?.additionalPorts ?? []).some(port => !Number.isInteger(port.port) || port.port < 1024 || port.port > 65535))
-      issues.push('Use whole additional ports from 1024 to 65535.')
+    if (profile.customExecutable) {
+      if (!profile.worldDirectory.trim()) issues.push('Choose the Custom server save directory.')
+      if (!/\.exe$/iu.test(profile.executablePath.trim())) issues.push('Choose the installed server executable (.exe).')
+      issues.push(...executableTemplateIssues(profile, enteredPassword))
+    } else {
+      if (!profile.worldDirectory.trim()) issues.push('Choose the game working and save directory.')
+      if (!customScriptsSaved && (!customScripts?.start.trim() || !customScripts?.status.trim() || !customScripts?.stop.trim()))
+        issues.push('Enter and save all three custom game scripts.')
+      if ((profile.custom?.additionalPorts ?? []).some(port => !Number.isInteger(port.port) || port.port < 1024 || port.port > 65535))
+        issues.push('Use whole additional ports from 1024 to 65535.')
+    }
   } else {
     if (!profile.name.trim()) issues.push('Enter a test server name in step 1.')
     if (!profile.worldId.trim()) issues.push('Enter a world ID in step 1.')
@@ -98,6 +106,17 @@ export function getSetupIssues(profile: Profile, hasPassword: boolean, enteredPa
 
 export type SetupBlocker = { message: string; step: SetupStep; field: string }
 export function setupIssueTarget(message: string, profile: Profile): SetupBlocker {
+  if (profile.kind === 'Custom' && profile.customExecutable) {
+    if (/template ID|template default/iu.test(message)) return { message, step: 'review', field: 'template' }
+    if (/RCON password/iu.test(message)) return { message, step: 'server', field: 'rcon-password' }
+    if (/RCON port/iu.test(message)) return { message, step: 'server', field: 'rcon-port' }
+    if (/launch argument/iu.test(message)) return { message, step: 'server', field: 'arguments' }
+    if (/log path/iu.test(message)) return { message, step: 'server', field: 'log-file' }
+    if (/Stop command/iu.test(message)) return { message, step: 'server', field: 'stop-command' }
+    if (/selected status check/iu.test(message)) return { message, step: 'server', field: 'status-protocol' }
+    if (/additional port/iu.test(message)) return { message, step: 'server', field: 'additional-ports' }
+    if (/game port/iu.test(message)) return { message, step: 'server', field: 'game-port' }
+  }
   if (message === 'Name your world.' && profile.worldSource === 'Existing') return { message, step: 'review', field: 'server-name' }
   if (/password/iu.test(message)) return { message, step: 'world', field: 'game-password' }
   if (/RCON|additional port|game port/iu.test(message)) return { message, step: profile.kind.startsWith('Minecraft') && /game port/iu.test(message) ? 'world' : 'review', field: /RCON/iu.test(message) ? 'rcon-port' : /additional/iu.test(message) ? 'additional-ports' : 'game-port' }
@@ -128,8 +147,12 @@ export function getStepIssues(step: SetupStep, profile: Profile, hasPassword: bo
       return ['Name the server, enter its existing save name, and choose the save folder.']
     if (profile.kind === 'Terraria' && (!profile.name.trim() || !profile.worldId.trim() || !profile.worldDirectory.trim()))
       return ['Name the server and copy an existing Terraria world.']
-    if (profile.kind === 'Custom' && (!profile.name.trim() || !profile.worldId.trim() || !profile.worldDirectory.trim()))
-      return ['Name the server, enter a save/world key, and choose its working directory.']
+    if (profile.kind === 'Custom') {
+      if (profile.customExecutable) return getSetupIssues(profile, hasPassword, enteredPassword, customScripts, customScriptsSaved)
+        .filter(message => setupIssueTarget(message, profile).step === 'world')
+      if (!profile.name.trim() || !profile.worldId.trim() || !profile.worldDirectory.trim())
+        return ['Name the server, enter a save/world key, and choose its working directory.']
+    }
     return []
   }
   if (profile.kind === 'Valheim' && !profile.executablePath.trim()) return ['Choose the installed Valheim Dedicated Server.']
@@ -137,9 +160,12 @@ export function getStepIssues(step: SetupStep, profile: Profile, hasPassword: bo
     return ['Choose or install the game server.']
   if (profile.kind === 'Factorio' && !profile.executablePath.trim()) return ['Choose owner-installed factorio.exe.']
   if (profile.kind === 'Terraria' && !profile.executablePath.trim()) return ['Choose owner-installed TerrariaServer.exe.']
-  if (profile.kind === 'Custom' && !customScriptsSaved &&
-      (!customScripts?.start.trim() || !customScripts?.status.trim() || !customScripts?.stop.trim()))
-    return ['Enter Start, Status/players, and Stop scripts.']
+  if (profile.kind === 'Custom') {
+    if (profile.customExecutable) return getSetupIssues(profile, hasPassword, enteredPassword, customScripts, customScriptsSaved)
+      .filter(message => setupIssueTarget(message, profile).step === 'server')
+    if (!customScriptsSaved && (!customScripts?.start.trim() || !customScripts?.status.trim() || !customScripts?.stop.trim()))
+      return ['Enter Start, Status/players, and Stop scripts.']
+  }
   if (profile.kind === 'Fixture' && !profile.executablePath.trim()) return ['Choose the fixture executable.']
   return []
 }
@@ -167,6 +193,8 @@ type HostSetupDialogProps = {
   customScriptsSaved: Record<string, boolean>
   customScriptsLoading: Record<string, boolean>
   customScriptsChanged: boolean
+  templateRconConfigured: boolean
+  rconStartBlocked: boolean
   dataRecoveryBlocked: boolean
   freshWorldsOnly: boolean
   onCancel: () => void
@@ -180,7 +208,11 @@ type HostSetupDialogProps = {
   onSourceRootChange: (profileId: string, value: string) => void
   onPasswordChange: (profileId: string, value: string) => void
   onShowPasswordChange: (profileId: string, value: boolean) => void
-  onBrowseCustomDirectory: (profile: Profile) => void
+  onBrowseCustomDirectory: (profile: Profile, target?: 'save' | 'working') => void
+  onBrowseCustomExecutable: (profile: Profile) => void
+  onChangeCustomMode: (profile: Profile, mode: 'executable' | 'scripts') => void
+  onImportServerTemplate: (profile: Profile) => void
+  onExportServerTemplate: (profile: Profile) => void
   onBrowseFactorio: (profile: Profile, target: 'executable' | 'save') => void
   onBrowseTerraria: (profile: Profile, target: 'executable' | 'world') => void
   onMinecraftSetupModeChange: (profileId: string, mode: 'existing' | 'install') => void
@@ -209,9 +241,10 @@ type HostSetupDialogProps = {
 export function HostSetupDialog({ dialogRef, snapshot, draft, savedProfiles, editedProfile, notice, pending, dirty,
   setupStep, setupIssues, stepIssues, discovery, minecraftDiscovery, sourceRoots, passwords, showPasswords,
   minecraftSetupMode, minecraftTerms, customScripts, customScriptsSaved, customScriptsLoading,
-  customScriptsChanged, dataRecoveryBlocked, freshWorldsOnly, onCancel, onFinishLater, onAddProfile, onStepChange,
+  customScriptsChanged, templateRconConfigured, rconStartBlocked, dataRecoveryBlocked, freshWorldsOnly, onCancel, onFinishLater, onAddProfile, onStepChange,
   onChangeGameKind, onUpdateProfile, onImportWorld, onBrowseWorld, onSourceRootChange, onPasswordChange,
-  onShowPasswordChange, onBrowseCustomDirectory, onBrowseFactorio, onBrowseTerraria, onMinecraftSetupModeChange, onBrowseMinecraft,
+  onShowPasswordChange, onBrowseCustomDirectory, onBrowseCustomExecutable, onChangeCustomMode, onImportServerTemplate, onExportServerTemplate,
+  onBrowseFactorio, onBrowseTerraria, onMinecraftSetupModeChange, onBrowseMinecraft,
   onApplyMinecraftInstallation, onScanMinecraft, onInstallMinecraft, onMinecraftTermsChange, onScanValheim,
   onBrowseServer, onEditCustomScripts, onUpdateCustomPort, onAddCustomPort, onRemoveCustomPort,
   onRemoveProfile, onSave, onReuseProfile, setupDraftRecovery, onRecoverSetupDraft, onDiscardSetupDraft,
@@ -263,22 +296,29 @@ export function HostSetupDialog({ dialogRef, snapshot, draft, savedProfiles, edi
     {editedProfile && <SetupStageTip kind={editedProfile.kind} stage={setupStep} />}
     {!editedProfile && <div className="empty"><p>Start with one game server.</p><div className="actions"><Button onClick={onAddProfile}>Set up a server</Button></div></div>}
     {draft.profiles.filter(profile => profile.id === editedProfile?.id).map(profile => <div className="profile-form" key={profile.id}>
-      {profile.kind !== 'Valheim' && <DismissibleNotice as="p" scope={profile.id} className="warning-text" role="status">{setupSupport(profile.kind).label}. {setupSupport(profile.kind).actions}</DismissibleNotice>}
+      {profile.kind !== 'Valheim' && <DismissibleNotice as="p" scope={profile.id} className="warning-text" role="status">{setupSupport(profile.kind, !!profile.customExecutable).label}. {setupSupport(profile.kind, !!profile.customExecutable).actions}</DismissibleNotice>}
       {setupStep === 'game' && onReuseProfile && savedProfiles.length > 0 && <details className="advanced-block"><summary>Use settings from another server</summary>
         <p>Reuse settings, then choose a world and ports. Worlds, passwords, Friend access, and custom scripts are not copied.</p>
         <div className="choices">{savedProfiles.filter(saved => !freshWorldsOnly || !['Custom', 'Factorio', 'Terraria'].includes(saved.kind)).map(saved =>
           <div className="choice" key={saved.id}><span><strong>{saved.name || profileGameLabel(saved)}</strong><small>{profileGameLabel(saved)}</small></span>
             <Button className="secondary" disabled={!!pending} onClick={() => onReuseProfile(saved.id)}>Use setup from {saved.name || profileGameLabel(saved)}</Button></div>)}</div>
       </details>}
-      {setupStep === 'game' && <div className="setup-stage"><h3>Choose a game</h3><p className="helper-text">{freshWorldsOnly ? 'Choose a reviewed built-in game for this separate development instance.' : 'Choose a reviewed built-in game or an advanced Host-only script profile. You can change technical defaults during Review.'}</p><div className="game-choice-grid">
+      {setupStep === 'game' && <div className="setup-stage"><h3>Choose a game</h3><p className="helper-text">{freshWorldsOnly ? 'Choose a reviewed built-in game for this separate development instance.' : 'Choose a game or add your own installed server.'}</p><div className="game-choice-grid">
         <Button disabled={!!pending} aria-pressed={profile.kind === 'Valheim'} className={profile.kind === 'Valheim' ? 'game-choice selected' : 'game-choice'} onClick={() => onChangeGameKind(profile, 'Valheim')}><strong>Valheim</strong><small>Established local Host flow</small></Button>
         <Button disabled={!!pending} aria-pressed={profile.kind === 'MinecraftJava'} className={profile.kind === 'MinecraftJava' ? 'game-choice selected' : 'game-choice'} onClick={() => onChangeGameKind(profile, 'MinecraftJava')}><strong>Minecraft Java</strong><small>Preview · real-server acceptance pending</small></Button>
         <Button disabled={!!pending} aria-pressed={profile.kind === 'MinecraftBedrock'} className={profile.kind === 'MinecraftBedrock' ? 'game-choice selected' : 'game-choice'} onClick={() => onChangeGameKind(profile, 'MinecraftBedrock')}><strong>Minecraft Bedrock</strong><small>Preview · real-server acceptance pending</small></Button>
         {!freshWorldsOnly && <Button disabled={!!pending} aria-pressed={profile.kind === 'Factorio'} className={profile.kind === 'Factorio' ? 'game-choice selected' : 'game-choice'} onClick={() => onChangeGameKind(profile, 'Factorio')}><strong>Factorio</strong><small>Preview · Tested in simulations</small></Button>}
         {!freshWorldsOnly && <Button disabled={!!pending} aria-pressed={profile.kind === 'Terraria'} className={profile.kind === 'Terraria' ? 'game-choice selected' : 'game-choice'} onClick={() => onChangeGameKind(profile, 'Terraria')}><strong>Terraria</strong><small>Preview · owner-installed server</small></Button>}
-        {!freshWorldsOnly && <Button disabled={!!pending} aria-pressed={profile.kind === 'Custom'} className={profile.kind === 'Custom' ? 'game-choice selected' : 'game-choice'} onClick={() => onChangeGameKind(profile, 'Custom')}><strong>Custom game</strong><small>Advanced · local PowerShell actions</small></Button>}
+        {!freshWorldsOnly && <Button disabled={!!pending} aria-pressed={profile.kind === 'Custom'} className={profile.kind === 'Custom' ? 'game-choice selected' : 'game-choice'} onClick={() => onChangeGameKind(profile, 'Custom')}><strong>Custom game</strong><small>Use your server executable or a template</small></Button>}
         {profile.kind === 'Fixture' && <Button disabled={!!pending} aria-pressed="true" className="game-choice selected"><strong>Synthetic fixture</strong><small>Development checks only</small></Button>}
-      </div></div>}
+      </div>{profile.kind === 'Custom' && !freshWorldsOnly && <div className="custom-template-choice">
+        {!savedProfiles.some(saved => saved.id === profile.id && saved.kind === 'Custom') && <div className="choice-pills" aria-label="How to launch this server">
+          <Button disabled={!!pending} aria-pressed={!!profile.customExecutable} className={profile.customExecutable ? 'selected' : 'secondary'} onClick={() => onChangeCustomMode(profile, 'executable')}>Server executable</Button>
+          <Button disabled={!!pending} aria-pressed={!profile.customExecutable} className={profile.customExecutable ? 'secondary' : 'selected'} onClick={() => onChangeCustomMode(profile, 'scripts')}>Advanced PowerShell scripts</Button>
+        </div>}
+        {profile.customExecutable && <div className="actions"><Button className="secondary" disabled={!!pending} onClick={() => onImportServerTemplate(profile)}>Import template</Button>
+          {profile.customExecutable.template.name && <span className="helper-text">{profile.customExecutable.template.name} · revision {profile.customExecutable.template.revision}</span>}</div>}
+      </div>}</div>}
       {setupStep === 'world' && <div className="setup-step world-step" id={`setup-${profile.id}-world-source`} tabIndex={-1}><h3><Icon name="game" /> {profile.kind === 'Valheim' ? 'Choose a world' : 'Name this server'}</h3>
         <details className="advanced-block"><summary>World locations and copy rules</summary>
           <SetupWorldLocations profile={profile} sourceRoot={sourceRoots[profile.id]} minecraftMode={minecraftSetupMode[profile.id]} /></details>
@@ -300,7 +340,9 @@ export function HostSetupDialog({ dialogRef, snapshot, draft, savedProfiles, edi
         {profile.kind === 'Valheim' && profile.worldSource === 'New' && <div className="quick-setup-fields"><label className="invite-input">World name<Input disabled={!!pending} id={`setup-${profile.id}-world-id`} value={profile.worldId} onChange={event => onUpdateProfile(profile.id, { worldId: event.target.value, name: event.target.value, serverName: event.target.value })} placeholder="My Valheim world" /><small>Stored in TogetherServer's private data.</small></label>
           <label className="invite-input">Game password<Input disabled={!!pending} id={`setup-${profile.id}-game-password`} type={showPasswords[profile.id] ? 'text' : 'password'} autoComplete="new-password" value={passwords[profile.id] ?? ''} onChange={event => onPasswordChange(profile.id, event.target.value)} placeholder={snapshot.passwordConfigured[profile.id] ? 'Saved already; leave blank to keep it' : '5 or more characters'} /><small>Friends use this inside Valheim.</small><span className="show-password"><Input disabled={!!pending} type="checkbox" checked={!!showPasswords[profile.id]} onChange={event => onShowPasswordChange(profile.id, event.target.checked)} /> Show password</span></label></div>}
         {profile.kind === 'Fixture' && <div className="settings-grid"><label>Test server name<Input disabled={!!pending} id={`setup-${profile.id}-server-name`} value={profile.name} onChange={event => onUpdateProfile(profile.id, { name: event.target.value })} /></label><label>World ID<Input disabled={!!pending} id={`setup-${profile.id}-world-id`} value={profile.worldId} onChange={event => onUpdateProfile(profile.id, { worldId: event.target.value })} /></label><label className="wide">Disposable directory<Input disabled={!!pending} id={`setup-${profile.id}-world-directory`} value={profile.worldDirectory} onChange={event => onUpdateProfile(profile.id, { worldDirectory: event.target.value })} /></label></div>}
-        {profile.kind === 'Custom' && <div className="settings-grid custom-game-basics">
+        {profile.kind === 'Custom' && profile.customExecutable && <CustomExecutableWorld profile={profile} busy={!!pending}
+          onChange={patch => onUpdateProfile(profile.id, patch)} onBrowse={() => onBrowseCustomDirectory(profile, 'save')} />}
+        {profile.kind === 'Custom' && !profile.customExecutable && <div className="settings-grid custom-game-basics">
           <label>Game name<Input disabled={!!pending} id={`setup-${profile.id}-game-name`} value={profile.custom?.gameName ?? ''} onChange={event => onUpdateProfile(profile.id, { custom: { gameName: event.target.value, primaryProtocol: profile.custom?.primaryProtocol ?? 'UDP', shareJoinAddress: profile.custom?.shareJoinAddress ?? true, additionalPorts: profile.custom?.additionalPorts ?? [] } })} placeholder="Palworld, Factorio, Terraria…" /></label>
           <label>Server name<Input disabled={!!pending} id={`setup-${profile.id}-server-name`} value={profile.name} onChange={event => onUpdateProfile(profile.id, { name: event.target.value, serverName: event.target.value })} placeholder="Friends server" /></label>
           <label>Save / world key<Input disabled={!!pending} id={`setup-${profile.id}-world-id`} value={profile.worldId} onChange={event => onUpdateProfile(profile.id, { worldId: event.target.value })} placeholder="main-world" /><small>Prevents two servers from using the same save.</small></label>
@@ -345,6 +387,10 @@ export function HostSetupDialog({ dialogRef, snapshot, draft, savedProfiles, edi
           <DismissibleNotice scope={profile.id} className="script-warning"><strong>Owner-installed preview</strong><p>Install Terraria yourself. TogetherServer can start the copied world and ask the server to save and exit. Player count is unknown, so Friend and automatic Stop are blocked. Real joining and saving still need testing.</p></DismissibleNotice>
           <label>Terraria server executable<div className="field-with-button"><Input disabled={!!pending} value={profile.executablePath} onChange={event => onUpdateProfile(profile.id, { executablePath: event.target.value })} placeholder="C:\\Terraria\\TerrariaServer.exe" /><Button className="secondary" disabled={!!pending} onClick={() => onBrowseTerraria(profile, 'executable')}>Browse</Button></div></label>
         </div>
+        : profile.kind === 'Custom' && profile.customExecutable ? <CustomExecutableSetup profile={profile} busy={!!pending}
+          onChange={patch => onUpdateProfile(profile.id, patch)} password={passwords[profile.id] ?? ''} passwordConfigured={templateRconConfigured}
+          onPasswordChange={value => onPasswordChange(profile.id, value)} onBrowseExecutable={() => onBrowseCustomExecutable(profile)}
+          onBrowseWorkingDirectory={() => onBrowseCustomDirectory(profile, 'working')} />
         : profile.kind === 'Custom' ? <div className="custom-script-manager" id={`setup-${profile.id}-scripts`} tabIndex={-1}>
           <DismissibleNotice scope={profile.id} className="script-warning"><strong>These scripts can do anything your Windows account can do.</strong><p>Use only scripts you wrote or reviewed. Windows protects them on this PC. Friends can request the saved Start action but cannot read or edit the scripts.</p></DismissibleNotice>
           {customScriptsLoading[profile.id] && <p className="helper-text script-loading" role="status"><Icon name="loader" />Loading protected scripts…</p>}
@@ -355,13 +401,15 @@ export function HostSetupDialog({ dialogRef, snapshot, draft, savedProfiles, edi
         </div>
         : <label>Fixture executable path<Input disabled={!!pending} value={profile.executablePath} onChange={event => onUpdateProfile(profile.id, { executablePath: event.target.value })} placeholder="C:\\...\\TogetherServer.Fixture.exe" /></label>}</div>
       </div>}
-      {setupStep === 'review' && <div className="setup-stage review-stage"><h3>Review and start</h3><div className="review-summary"><div><span>Game</span><strong>{profileGameLabel(profile)}</strong></div><div><span>Server</span><strong>{profile.name || profile.serverName || 'Needs a name'}</strong></div><div><span>World / save key</span><strong>{profile.worldId || 'Not selected'}</strong></div><div><span>Server control</span><strong>{profile.kind === 'Custom' ? (customScriptsSaved[profile.id] || customScriptsChanged ? 'Scripts ready' : 'Scripts needed') : profile.executablePath ? 'Selected' : 'Not selected'}</strong></div></div>
+      {setupStep === 'review' && <div className="setup-stage review-stage"><h3>Review and start</h3><div className="review-summary"><div><span>Game</span><strong>{profileGameLabel(profile)}</strong></div><div><span>Server</span><strong>{profile.name || profile.serverName || 'Needs a name'}</strong></div><div><span>World / save key</span><strong>{profile.worldId || 'Not selected'}</strong></div><div><span>Server control</span><strong>{profile.kind === 'Custom' && !profile.customExecutable ? (customScriptsSaved[profile.id] || customScriptsChanged ? 'Scripts ready' : 'Scripts needed') : profile.executablePath ? 'Selected' : 'Not selected'}</strong></div></div>
       <ConfiguredPortWarning profile={profile} profiles={draft.profiles} busy={!!pending} onApply={patch => onUpdateProfile(profile.id, patch)} />
       {savedProfiles.find(saved => saved.id === profile.id) && <SetupEditReview before={savedProfiles.find(saved => saved.id === profile.id)!} after={profile}
         passwordChanged={!!passwords[profile.id]} scriptsChanged={customScriptsChanged} />}
       <SetupWorldLocations profile={profile} sourceRoot={sourceRoots[profile.id]} minecraftMode={minecraftSetupMode[profile.id]} />
+      {profile.customExecutable && <CustomExecutableReview profile={profile} busy={!!pending} onChange={patch => onUpdateProfile(profile.id, patch)}
+        onExport={() => onExportServerTemplate(profile)} rconStartBlocked={rconStartBlocked} />}
       <HostStartConnectionNotice profile={profile} ports={null} routeCheck={null} />
-      <details className="advanced-block"><summary>Advanced server settings</summary>
+      {!profile.customExecutable && <details className="advanced-block"><summary>Advanced server settings</summary>
         <div className="settings-grid">{profile.kind === 'Valheim' && <><label>Game UDP start port<Input disabled={!!pending} type="number" id={`setup-${profile.id}-game-port`} value={profile.gamePort} onChange={event => onUpdateProfile(profile.id, { gamePort: Number(event.target.value) })} /></label><label>Server listing name<Input disabled={!!pending} id={`setup-${profile.id}-server-name`} value={profile.serverName} onChange={event => onUpdateProfile(profile.id, { serverName: event.target.value, name: event.target.value })} /></label><label className="wide">Installed server path<Input disabled={!!pending} value={profile.executablePath} onChange={event => onUpdateProfile(profile.id, { executablePath: event.target.value })} /></label><label className="wide">Save directory<Input disabled={!!pending} id={`setup-${profile.id}-world-directory`} value={profile.worldDirectory} onChange={event => onUpdateProfile(profile.id, { worldDirectory: event.target.value })} /></label></>}</div>
         {profile.kind === 'Factorio' && <div className="settings-grid"><label>Game UDP port<Input disabled={!!pending} type="number" min="1024" max="65535" id={`setup-${profile.id}-game-port`} value={profile.gamePort} onChange={event => onUpdateProfile(profile.id, { gamePort: Number(event.target.value) })} /></label><label>RCON TCP port<Input disabled={!!pending} type="number" min="1024" max="65535" id={`setup-${profile.id}-rcon-port`} value={profile.factorio?.rconPort ?? 27015} onChange={event => onUpdateProfile(profile.id, { factorio: { rconPort: Number(event.target.value) } })} /></label><label className="wide">Installed factorio.exe<Input disabled={!!pending} value={profile.executablePath} onChange={event => onUpdateProfile(profile.id, { executablePath: event.target.value })} /></label><label className="wide">Managed save copy<Input disabled={!!pending} id={`setup-${profile.id}-world-directory`} value={profile.worldDirectory} readOnly /></label><small className="wide">TogetherServer connects to RCON only through loopback and never gives it to Friends. Do not forward this port; Factorio may listen on network interfaces.</small></div>}
         {profile.kind === 'Terraria' && <div className="settings-grid"><label>Game TCP port<Input disabled={!!pending} type="number" min="1024" max="65535" id={`setup-${profile.id}-game-port`} value={profile.gamePort} onChange={event => onUpdateProfile(profile.id, { gamePort: Number(event.target.value) })} /></label><label className="wide">Installed TerrariaServer.exe<Input disabled={!!pending} value={profile.executablePath} onChange={event => onUpdateProfile(profile.id, { executablePath: event.target.value })} /></label><label className="wide">Managed world copy<Input disabled={!!pending} id={`setup-${profile.id}-world-directory`} value={profile.worldDirectory} readOnly /></label></div>}
@@ -380,9 +428,9 @@ export function HostSetupDialog({ dialogRef, snapshot, draft, savedProfiles, edi
           <p className="helper-text">Backup copies are checked before completion. Restore requires a stopped server and makes a backup first. Test saving and restarting in the game before relying on automation for a world you value.</p>
         </div>}
         {profile.worldDirectory && <p className="helper-text">Server save location: <code>{profile.worldDirectory}</code></p>}
-      </details></div>}
-      <details className="advanced-block" aria-label="Game support and limits"><summary>{setupSupport(profile.kind).label} · supported features and limits</summary>
-        <p>{setupSupport(profile.kind).actions}</p><p>{setupSupport(profile.kind).limits}</p></details>
+      </details>}</div>}
+      <details className="advanced-block" aria-label="Game support and limits"><summary>{setupSupport(profile.kind, !!profile.customExecutable).label} · supported features and limits</summary>
+        <p>{setupSupport(profile.kind, !!profile.customExecutable).actions}</p><p>{setupSupport(profile.kind, !!profile.customExecutable).limits}</p></details>
     </div>)}
     {editedProfile && <>{setupStep === 'review' && savedProfiles.some(saved => saved.id === editedProfile.id) && <details className="advanced-block danger-zone"><summary>Danger zone</summary><p className="helper-text">Removing this server forgets its setup and Friend access. TogetherServer leaves its world files in place.</p><Button className="text-button danger" disabled={!!pending} onClick={() => onRemoveProfile(editedProfile)}>Remove from TogetherServer</Button></details>}
     {currentIssues.length > 0 && <DismissibleNotice as="section" scope={`${editedProfile.id}:${setupStep}`} aria-label="Setup blockers" className="field-error"><strong role="status">{currentIssues.length} setup {currentIssues.length === 1 ? 'item needs' : 'items need'} attention</strong>
@@ -393,7 +441,7 @@ export function HostSetupDialog({ dialogRef, snapshot, draft, savedProfiles, edi
       <Button className="text-button" disabled={!!pending} onClick={onCancel}>{savedProfiles.length > 0 ? 'Cancel' : 'Cancel setup'}</Button></div><div className="actions">
       {setupStepIndex > 0 && <Button className="secondary" disabled={!!pending} onClick={() => onStepChange(setupSteps[setupStepIndex - 1])}>Back</Button>}
       {setupStep !== 'review' && <Button disabled={stepIssues.length > 0 || !!pending} onClick={() => onStepChange(setupSteps[setupStepIndex + 1])}>Continue</Button>}
-      {setupStep === 'review' && <><Button className="secondary" disabled={setupIssues.length > 0 || (!dirty && !passwords[editedProfile.id] && !customScriptsChanged) || !!pending} onClick={() => onSave()}>Save for later</Button><Button disabled={setupIssues.length > 0 || (!dirty && !passwords[editedProfile.id] && !customScriptsChanged) || !!pending || dataRecoveryBlocked} title={dataRecoveryBlocked ? 'Resolve the local data recovery warning before starting.' : undefined} onClick={() => onSave(true)}><Icon name="play" />{pending === 'save' ? 'Starting…' : 'Save and start'}</Button></>}
+      {setupStep === 'review' && <><Button className="secondary" disabled={setupIssues.length > 0 || (!dirty && !passwords[editedProfile.id] && !customScriptsChanged) || !!pending} onClick={() => onSave()}>Save for later</Button><Button disabled={setupIssues.length > 0 || (!dirty && !passwords[editedProfile.id] && !customScriptsChanged) || !!pending || dataRecoveryBlocked || rconStartBlocked} title={dataRecoveryBlocked ? 'Resolve the local data recovery warning before starting.' : rconStartBlocked ? 'Enter the RCON password before starting.' : undefined} onClick={() => onSave(true)}><Icon name="play" />{pending === 'save' ? 'Starting…' : 'Save and start'}</Button></>}
     </div></div></>}
   </dialog>
 }
@@ -406,10 +454,10 @@ function SetupWorldLocations({ profile, sourceRoot, minecraftMode }: {
   const newInstall = minecraft && minecraftMode === 'install'
   return <section aria-label="World locations" className="setup-world-locations"><dl className="review-summary">
     {(profile.worldSource === 'Existing' && !minecraft && profile.kind !== 'Custom') && <div><dt>Original on this PC</dt><dd>{sourceRoot ? <code>{sourceRoot}</code> : 'The folder you selected.'}<small>The original stays untouched.</small></dd></div>}
-    <div><dt>{usesExisting ? 'World hosted in the selected server folder' : profile.kind === 'Custom' ? 'Working and save folder' : 'World TogetherServer hosts'}</dt>
+    <div><dt>{usesExisting ? 'World hosted in the selected server folder' : profile.customExecutable ? 'Save folder' : profile.kind === 'Custom' ? 'Working and save folder' : 'World TogetherServer hosts'}</dt>
       <dd>{profile.worldDirectory ? <code>{profile.worldDirectory}</code> : 'A new folder is created when you copy or install the server.'}</dd></div>
   </dl><p className="helper-text">{usesExisting ? 'Existing Minecraft setup uses this folder directly. Discovery only reads its setup; it does not copy the world.' :
-    profile.kind === 'Custom' ? 'Custom scripts use the reviewed folder you choose. No world is copied by this setup form.' :
+    profile.kind === 'Custom' ? 'Custom setup uses the selected save folder in place.' :
       profile.worldSource === 'New' || newInstall ? 'A new world is created here. Other worlds on this PC stay separate.' : 'TogetherServer hosts a checked copy. Your original world stays untouched.'}</p></section>
 }
 
@@ -420,7 +468,7 @@ function SetupEditReview({ before, after, passwordChanged, scriptsChanged }: {
   return <section aria-label="Review server setup changes"><h4>Changes to the saved setup</h4>
     {changes.length === 0 ? <p>No other settings changed.</p> : <dl>{changes.map(change => <div key={change.label}><dt>{change.label}</dt>
       <dd><span>Before: </span><code>{change.before}</code><br /><span>After: </span><code>{change.after}</code></dd></div>)}</dl>}
-    {passwordChanged && <p>The entered game password will replace the saved password. Its value is hidden from this review.</p>}
+    {passwordChanged && <p>The entered {after.customExecutable ? 'RCON' : 'game'} password will be stored on this PC.</p>}
     {scriptsChanged && <p>Custom scripts changed. Review them in Server app. Scripts are not included in this summary or saved draft.</p>}
     <p>If you change the game, world, server app, ports, or network, test joining and saving again.</p>
   </section>

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "example-console",
+  "revision": "1",
+  "name": "Example Dedicated Server",
+  "arguments": [
+    "--port",
+    "{gamePort}",
+    "--config={workingDirectory}/server.ini",
+    "--save-directory",
+    "{saveDirectory}",
+    "--world",
+    "{worldId}",
+    "--label",
+    "Example world with spaces"
+  ],
+  "defaultGamePort": 44001,
+  "primaryProtocol": "TCP",
+  "additionalPorts": [
+    { "protocol": "UDP", "port": 44002, "label": "Example discovery port" }
+  ],
+  "logSource": "Console",
+  "commandTransport": "Stdin",
+  "stopCommand": "shutdown",
+  "statusProtocol": "TcpListener"
+}

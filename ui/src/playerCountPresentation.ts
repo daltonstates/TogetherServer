@@ -9,12 +9,22 @@ export function hasRepeatedPlayerCountFailure(value: CountRefreshEvidence): bool
   return Number.isSafeInteger(value.playerCountFailureCount) && (value.playerCountFailureCount ?? 0) >= 2
 }
 
+export function customDisplayOnlyCount(run: Run, nowMs: number): number | null {
+  const observed = run.playerCountObservedUtc ? Date.parse(run.playerCountObservedUtc) : NaN
+  return run.state === 'Listening' && run.playerObservationSource === 'CustomStatusAnswered' && !run.playerCountTrusted &&
+    run.onlinePlayers !== null && Number.isSafeInteger(run.onlinePlayers) && run.onlinePlayers >= 0 &&
+    Number.isFinite(nowMs) && nowMs >= observed && nowMs - observed <= 10_000 ? run.onlinePlayers : null
+}
+
 export function playerCountAvailability(run: Run, nowMs: number): {
   count: number | null; reason: string; state: 'Fresh' | 'Stale' | 'Unavailable' | 'DisplayOnly'
 } {
   const observed = run.playerCountObservedUtc ? Date.parse(run.playerCountObservedUtc) : NaN
   if (run.playerObservationSource === 'CustomScriptReady') return {
     count: null, state: 'DisplayOnly', reason: 'This Custom count cannot allow Friend Stop or automatic shutdown until the owner tests the setup.'
+  }
+  if (customDisplayOnlyCount(run, nowMs) !== null) return {
+    count: null, state: 'DisplayOnly', reason: 'This game query supplies a display count. Friend and automatic Stop are unavailable for this template.'
   }
   if (run.playerObservationSource === 'ObservationStale' ||
       (Number.isFinite(observed) && Number.isFinite(nowMs) && nowMs - observed > 10_000)) return {
@@ -31,7 +41,7 @@ export function playerCountAvailability(run: Run, nowMs: number): {
 
 export function playerCountPresentation(run: Run, nowMs = Date.now(), refreshing = false) {
   const availability = playerCountAvailability(run, nowMs)
-  const missing = availability.count === null
+  const missing = availability.count === null && customDisplayOnlyCount(run, nowMs) === null
   const inProgress = refreshing || run.playerCountRefreshing === true
   return {
     ...availability,

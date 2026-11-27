@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PublicProfile, Run } from './contracts'
 import { ContractError, parseSnapshot } from './contracts'
 import hostSnapshotFixture from '../../contracts/host-snapshot.v1.json'
-import { hasRepeatedPlayerCountFailure, isPlayerCountObservationUnavailable, isTransientPlayerObservation, playerCountPresentation, publicPlayerCount } from './playerCountPresentation'
+import { customDisplayOnlyCount, hasRepeatedPlayerCountFailure, isPlayerCountObservationUnavailable, isTransientPlayerObservation, playerCountPresentation, publicPlayerCount } from './playerCountPresentation'
 
 const now = Date.parse('2026-10-19T12:00:05Z')
 const run: Run = {
@@ -60,6 +60,13 @@ describe('completed player-count presentation evidence', () => {
     expect(publicPlayerCount({ ...current, playerCountRefreshing: true }, now)).toBe(0)
     expect(publicPlayerCount({ ...current, playerCountTrusted: false }, now)).toBeNull()
     expect(publicPlayerCount(current, now + 6000)).toBeNull()
+  })
+
+  it('keeps an executable Custom query visible without treating its zero as trusted or ready', () => {
+    const result = { ...run, state: 'Listening', playerObservationSource: 'CustomStatusAnswered', playerCountTrusted: false }
+    expect(customDisplayOnlyCount(result, now)).toBe(0)
+    expect(playerCountPresentation(result, now)).toMatchObject({ count: null, state: 'DisplayOnly', checking: false })
+    expect(customDisplayOnlyCount(result, now + 6000)).toBeNull()
   })
 
   it('strictly decodes optional refresh metadata without inventing legacy failure history', () => {

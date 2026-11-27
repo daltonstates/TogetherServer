@@ -7,8 +7,8 @@ function gamePorts(profile: Profile, observed: PortDiagnostics['games'][number] 
   if (profile.kind === 'Valheim' && profile.crossplay) return 'Valheim Crossplay uses a relay; game port forwarding is not required.'
   if (profile.kind === 'Fixture') return 'This test server has no real game connection.'
   if (profile.kind === 'Custom') return [
-    `${profile.custom?.primaryProtocol ?? 'UDP'} ${profile.gamePort}`,
-    ...(profile.custom?.additionalPorts ?? []).map(port => `${port.protocol} ${port.port}${port.label ? ` (${port.label})` : ''}`)
+    `${profile.customExecutable?.template.primaryProtocol ?? profile.custom?.primaryProtocol ?? 'UDP'} ${profile.gamePort}`,
+    ...(profile.customExecutable?.template.additionalPorts ?? profile.custom?.additionalPorts ?? []).map(port => `${port.protocol} ${port.port}${port.label ? ` (${port.label})` : ''}`)
   ].join(', ')
   if (observed?.ports.length) return `${observed.protocol} ${observed.ports.join(', ')}`
   if (profile.kind === 'Valheim') return `UDP ${profile.gamePort}, ${profile.gamePort + 1}`

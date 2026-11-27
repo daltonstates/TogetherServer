@@ -1,4 +1,5 @@
-import type { Profile } from './GameProfile'
+import type { CustomPort, Profile } from './GameProfile'
+import { templateCommandTransports, templateLogSources, templateStatusProtocols, type ServerTemplate } from './serverTemplates'
 import type { InternetRouteCheck, PortDiagnostics } from './ServerReadiness'
 import type { MinecraftDiscovery, MinecraftInstallation } from './MinecraftSetup'
 import { setupSourceFiles, type SetupSourceFile } from './setupImportPreview'
@@ -180,6 +181,7 @@ export type HostSnapshot = {
   settings: Settings
   runs: Run[]
   passwordConfigured: Record<string, boolean>
+  templateRconConfigured?: Record<string, boolean>
   managedWorldsRoot: string
   customCertifications?: Record<string, CustomCertificationState>
   crashRecovery?: Record<string, CrashRecoveryState>
@@ -567,6 +569,35 @@ function dictionary<T>(value: unknown, context: string, decode: Decoder<T>): Rec
   return Object.fromEntries(Object.entries(source).map(([key, item]) => [key, decode(item, `${context}.${key}`)]))
 }
 
+function parseCustomPort(value: unknown, context = 'custom port'): CustomPort {
+  const source = object(value, context)
+  return {
+    protocol: literal(source.protocol, ['TCP', 'UDP'] as const, `${context}.protocol`),
+    port: numeric(source.port, `${context}.port`),
+    label: text(source.label, `${context}.label`),
+    family: source.family === undefined ? 'Any' : literal(source.family, ['Any', 'IPv4', 'IPv6'] as const, `${context}.family`)
+  }
+}
+
+export const parseServerTemplate: Decoder<ServerTemplate> = (value, context = 'server template') => {
+  const source = object(value, context)
+  if (source.schemaVersion !== 1) throw new ContractError(`${context}.schemaVersion is unsupported.`)
+  return {
+    schemaVersion: 1, id: text(source.id, `${context}.id`), revision: text(source.revision, `${context}.revision`),
+    name: text(source.name, `${context}.name`), arguments: list(source.arguments, `${context}.arguments`, text),
+    defaultGamePort: numeric(source.defaultGamePort, `${context}.defaultGamePort`),
+    primaryProtocol: literal(source.primaryProtocol, ['TCP', 'UDP'] as const, `${context}.primaryProtocol`),
+    additionalPorts: list(source.additionalPorts, `${context}.additionalPorts`, parseCustomPort),
+    logSource: literal(source.logSource, templateLogSources, `${context}.logSource`),
+    logFile: optionalNullableText(source.logFile, `${context}.logFile`) ?? null,
+    commandTransport: literal(source.commandTransport, templateCommandTransports, `${context}.commandTransport`),
+    stopCommand: optionalNullableText(source.stopCommand, `${context}.stopCommand`) ?? null,
+    statusProtocol: literal(source.statusProtocol, templateStatusProtocols, `${context}.statusProtocol`),
+    defaultManagementPort: source.defaultManagementPort == null ? null : numeric(source.defaultManagementPort, `${context}.defaultManagementPort`),
+    sourceUrl: optionalNullableText(source.sourceUrl, `${context}.sourceUrl`), testedVersion: optionalNullableText(source.testedVersion, `${context}.testedVersion`)
+  }
+}
+
 export function parseProfile(value: unknown, context = 'profile'): Profile {
   const source = object(value, context)
   const kind = literal(source.kind, ['Fixture', 'Valheim', 'MinecraftJava', 'MinecraftBedrock', 'Factorio', 'Terraria', 'Custom'] as const, `${context}.kind`)
@@ -585,15 +616,15 @@ export function parseProfile(value: unknown, context = 'profile'): Profile {
       gameName: text(item.gameName, `${context}.custom.gameName`),
       primaryProtocol: literal(item.primaryProtocol, ['TCP', 'UDP'] as const, `${context}.custom.primaryProtocol`),
       shareJoinAddress: flag(item.shareJoinAddress, `${context}.custom.shareJoinAddress`),
-      additionalPorts: list(item.additionalPorts, `${context}.custom.additionalPorts`, (port, portContext) => {
-        const parsed = object(port, portContext ?? `${context}.custom.additionalPorts`)
-        return {
-          protocol: literal(parsed.protocol, ['TCP', 'UDP'] as const, `${portContext}.protocol`),
-          port: numeric(parsed.port, `${portContext}.port`),
-          label: text(parsed.label, `${portContext}.label`),
-          family: literal(parsed.family, ['Any', 'IPv4', 'IPv6'] as const, `${portContext}.family`)
-        }
-      })
+      additionalPorts: list(item.additionalPorts, `${context}.custom.additionalPorts`, parseCustomPort)
+    }
+  })()
+  const customExecutable = source.customExecutable === undefined ? undefined : source.customExecutable === null ? null : (() => {
+    const item = object(source.customExecutable, `${context}.customExecutable`)
+    return {
+      template: parseServerTemplate(item.template, `${context}.customExecutable.template`),
+      workingDirectory: text(item.workingDirectory, `${context}.customExecutable.workingDirectory`),
+      managementPort: item.managementPort == null ? null : numeric(item.managementPort, `${context}.customExecutable.managementPort`)
     }
   })()
   const crashRecovery = source.crashRecovery === undefined ? undefined : source.crashRecovery === null ? null : (() => {
@@ -622,7 +653,7 @@ export function parseProfile(value: unknown, context = 'profile'): Profile {
     ...(source.separateCopyBranchHash === undefined ? {} : { separateCopyBranchHash: nullableText(source.separateCopyBranchHash, `${context}.separateCopyBranchHash`) }),
     worldSource, worldDirectory: text(source.worldDirectory, `${context}.worldDirectory`),
     gamePort: numeric(source.gamePort, `${context}.gamePort`), executablePath: text(source.executablePath, `${context}.executablePath`),
-    minecraft, factorio, custom, crashRecovery, backups, maintenance
+    minecraft, factorio, custom, ...(customExecutable === undefined ? {} : { customExecutable }), crashRecovery, backups, maintenance
   }
 }
 
@@ -780,6 +811,7 @@ const parseHostSnapshot: Decoder<HostSnapshot> = (value, context = 'host snapsho
     mode: 'Host', evidence: text(source.evidence, `${context}.evidence`), settings: parseSettings(source.settings, `${context}.settings`),
     runs: list(source.runs, `${context}.runs`, parseRun),
     passwordConfigured: dictionary(source.passwordConfigured, `${context}.passwordConfigured`, flag),
+    templateRconConfigured: source.templateRconConfigured == null ? undefined : dictionary(source.templateRconConfigured, `${context}.templateRconConfigured`, flag),
     managedWorldsRoot: text(source.managedWorldsRoot, `${context}.managedWorldsRoot`),
     customCertifications: optionalObject(source.customCertifications, `${context}.customCertifications`, (item, itemContext) => dictionary(item, itemContext ?? '', parseCustomCertification)),
     crashRecovery: optionalObject(source.crashRecovery, `${context}.crashRecovery`, (item, itemContext) => dictionary(item, itemContext ?? '', parseCrashRecovery)),
@@ -942,6 +974,18 @@ export const parseBasicResult: Decoder<BasicResult> = (value, context = 'result'
     operationState: source.operationState === undefined || source.operationState === null ? source.operationState :
       literal(source.operationState, ['Pending', 'Running', 'Succeeded', 'Failed', 'Interrupted'] as const, `${context}.operationState`)
   }
+}
+
+export const parseServerTemplateResult: Decoder<BasicResult & { template: ServerTemplate | null }> = (value, context = 'server template result') => {
+  const source = object(value, context)
+  return { ...parseBasicResult(source, context), template: source.template == null ? null : parseServerTemplate(source.template, `${context}.template`) }
+}
+
+export const parseServerConsoleResult: Decoder<BasicResult & { reply: string | null }> = (value, context = 'console result') => {
+  const source = object(value, context)
+  const reply = optionalNullableText(source.reply, `${context}.reply`) ?? null
+  if (reply !== null && reply.length > 16_384) throw new ContractError(`${context}.reply is too large.`)
+  return { ...parseBasicResult(source, context), reply }
 }
 
 export const parseServerLogResult: Decoder<ServerLogResult> = (value, context = 'server log result') => {

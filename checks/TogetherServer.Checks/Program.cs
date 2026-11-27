@@ -521,8 +521,8 @@ await Check("storage v1 migrates pairing to v3 and rejects downgrade or newer sc
             migrated.ServerInvites[0].Generation == generation && migrated.CredentialRenewals.Count == 1,
             "v1 pairing devices, assignment, permissions, invite lineage, or renewal receipt were lost");
         using var marker = JsonDocument.Parse(File.ReadAllText(Path.Combine(migrationRoot, "storage-schema.json")));
-        Require(marker.RootElement.GetProperty("version").GetInt32() == 5,
-            "the directory schema marker did not advance to v5");
+        Require(marker.RootElement.GetProperty("version").GetInt32() == LocalData.CurrentStorageSchemaVersion,
+            "the directory schema marker did not advance to the current version");
         var migratedBytes = migratedData.LoadProtected("pairing-state.protected")!;
         var migratedSnapshot = JsonSerializer.Deserialize<PairingPersistentState>(migratedBytes, json);
         Require(migratedSnapshot?.SchemaVersion == 3,
@@ -554,6 +554,10 @@ await Check("storage v1 migrates pairing to v3 and rejects downgrade or newer sc
     {
         using var _ = new LocalData(migrationRoot, 5131, supportedStorageSchemaVersion: 4);
     }, "a simulated v4 binary opened v5 peer authorization state");
+    RequireThrows<InvalidDataException>(() =>
+    {
+        using var _ = new LocalData(migrationRoot, 5131, supportedStorageSchemaVersion: 5);
+    }, "a simulated v5 binary opened executable Custom run state");
 
     var interruptedRoot = Path.Combine(root, "storage-v3-interrupted-pairing-v1");
     Directory.CreateDirectory(interruptedRoot);

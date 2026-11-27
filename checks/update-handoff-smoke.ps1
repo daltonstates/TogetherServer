@@ -31,7 +31,7 @@ if ($LegacyAppPath -and $sourceFileVersion.CompareTo($candidateFileVersion) -ge 
 $sourceSchemaVersion = if ($LegacyAppPath -and $sourceVersion -eq '0.3.0') { 2 }
 elseif ($LegacyAppPath -and $sourceVersion -in '0.3.2.1', '0.3.2.2', '0.3.3') { 5 }
 else { 4 }
-$targetSchemaVersion = 5
+$targetSchemaVersion = 6
 $signature = Get-AuthenticodeSignature -LiteralPath $appPath
 if ($signature.Status -eq 'Valid' -and $signature.SignerCertificate) {
     $publisherHasher = [Security.Cryptography.SHA256]::Create()

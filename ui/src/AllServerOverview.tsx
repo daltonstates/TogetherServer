@@ -3,7 +3,7 @@ import { DismissibleNotice } from './DismissibleNotice'
 import type { HostSnapshot } from './contracts'
 import { isActiveProfile } from './profileLists'
 import { activityDestination, type ActivityDestination } from './notificationState'
-import { hasRepeatedPlayerCountFailure, isPlayerCountObservationUnavailable, playerCountAvailability } from './playerCountPresentation'
+import { customDisplayOnlyCount, hasRepeatedPlayerCountFailure, isPlayerCountObservationUnavailable, playerCountAvailability } from './playerCountPresentation'
 
 type OverviewRow = {
   id: string; name: string; state: string; players: string; source: string; freshness: string
@@ -13,6 +13,7 @@ const sourceLabels: Record<string, string> = {
   FixtureReady: 'Test count', ValheimLogReady: 'Valheim status or server log', ValheimReady: 'Valheim query',
   MinecraftLocalStatus: 'Minecraft status', FactorioReady: 'Factorio admin connection',
   CustomCertifiedReady: 'Custom count · Owner tested', CustomScriptReady: 'Custom display only',
+  CustomStatusAnswered: 'Custom game query · Display only',
   ObservationStale: 'Count out of date', ObservationPending: 'Waiting for a count'
 }
 function age(value: string | null | undefined, nowMs: number) {
@@ -31,6 +32,7 @@ export function allServerRows(snapshot: HostSnapshot, nowMs: number): OverviewRo
     const run = snapshot.runs.find(item => item.profileId === profile.id)
     const observedAge = age(run?.playerCountObservedUtc, nowMs)
     const trusted = run !== undefined && playerCountAvailability(run, nowMs).count !== null
+    const displayOnly = run ? customDisplayOnlyCount(run, nowMs) : null
     const stale = observedAge !== null && observedAge > 10_000
     const backup = snapshot.backups?.[profile.id]
     const backupAge = age(backup?.lastSuccessfulUtc, nowMs)
@@ -56,7 +58,7 @@ export function allServerRows(snapshot: HostSnapshot, nowMs: number): OverviewRo
       destination = { workspace: 'host', section: 'setup', profileId: profile.id, label: 'Continue maintenance' }
     }
     else if (backupFailed) problem('Latest backup attempt failed', 60, 'backups', 'Review backups')
-    else if ((state === 'Ready' || stalePlayerObservation) && !trusted && run && hasRepeatedPlayerCountFailure(run)) problem('Player count unavailable', 50, 'players', 'Review players')
+    else if ((state === 'Ready' || stalePlayerObservation) && !trusted && displayOnly === null && run && hasRepeatedPlayerCountFailure(run)) problem('Player count unavailable', 50, 'players', 'Review players')
     else if (profile.kind !== 'Custom' && !backup) problem('Backup status unavailable', 35, 'backups', 'Review backups')
     else if (profile.kind !== 'Custom' && backup?.completedCount === 0) problem('No completed backup', 30, 'backups', 'Protect world')
     else {
@@ -73,7 +75,7 @@ export function allServerRows(snapshot: HostSnapshot, nowMs: number): OverviewRo
     }
     return {
       id: profile.id, name: profile.name, state, index, priority, destination, warning, active: isActiveProfile(run?.state),
-      players: trusted ? `${run!.onlinePlayers} online` : 'Unknown',
+      players: trusted ? `${run!.onlinePlayers} online` : displayOnly === null ? 'Unknown' : `${displayOnly} online`,
       source: sourceLabels[run?.playerObservationSource ?? ''] ?? (trusted ? 'Game server report' : 'Count source unavailable'),
       freshness: observedAge === null ? 'Last checked time unavailable' : stale ? `Out of date · ${elapsed(observedAge)}` : `Checked ${elapsed(observedAge)}`,
       deadline: trusted && run!.onlinePlayers === 0 && run!.autoShutdownAtUtc ? run!.autoShutdownAtUtc : null,

@@ -49,21 +49,31 @@ internal static class WindowsConsoleProcess
     }
 
     public static int StartMinecraftCaptured(ManagedRun run, IReadOnlyList<string> arguments)
+        => StartCaptured(run, MinecraftConsoleCapture.CreateRequest(run, arguments));
+
+    public static int StartCustomCaptured(ManagedRun run, IReadOnlyList<string> arguments)
+    {
+        if (run.Kind != GameKinds.Custom)
+            throw new InvalidOperationException("A Custom managed run is required.");
+        return StartCaptured(run, MinecraftConsoleCapture.CreateCustomRequest(run, arguments));
+    }
+
+    private static int StartCaptured(ManagedRun run, MinecraftCaptureRequest request)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows console launch is required.");
         if (run.OperationId == Guid.Empty || string.IsNullOrWhiteSpace(run.LogPath))
-            throw new InvalidOperationException("Minecraft capture requires an owned managed-run log.");
+            throw new InvalidOperationException("Console capture requires an owned managed-run log.");
         var logDirectory = Path.GetDirectoryName(Path.GetFullPath(run.LogPath))!;
         var requestPath = Path.Combine(logDirectory, run.OperationId.ToString("N") + ".capture.json");
-        var pipeName = "TogetherServer.MinecraftCapture." + Guid.NewGuid().ToString("N");
-        using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.In, 1,
-            PipeTransmissionMode.Byte, PipeOptions.None);
-        MinecraftConsoleCapture.WriteRequest(requestPath,
-            MinecraftConsoleCapture.CreateRequest(run, arguments));
+        var pipeName = "TogetherServer.ConsoleCapture." + Guid.NewGuid().ToString("N");
+        var customLaunch = request.Custom is not null;
+        using var pipe = new NamedPipeServerStream(pipeName, customLaunch ? PipeDirection.InOut : PipeDirection.In, 1,
+            PipeTransmissionMode.Byte, PipeOptions.CurrentUserOnly);
+        MinecraftConsoleCapture.WriteRequest(requestPath, request);
         try
         {
             var (hostExecutable, hostArguments) = CaptureHostCommand();
-            hostArguments.Add(MinecraftConsoleCapture.Command);
+            hostArguments.Add(customLaunch ? MinecraftConsoleCapture.CustomCommand : MinecraftConsoleCapture.Command);
             hostArguments.Add(requestPath);
             hostArguments.Add(pipeName);
             var captureId = Start(hostExecutable, hostArguments,
@@ -83,9 +93,18 @@ internal static class WindowsConsoleProcess
                 _ = connection.ContinueWith(task => _ = task.Exception,
                     CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted,
                     TaskScheduler.Default);
-                throw new TimeoutException("Minecraft capture host did not connect in time.");
+                throw new TimeoutException("The console capture host did not connect in time.");
             }
             connection.GetAwaiter().GetResult();
+            if (customLaunch)
+            {
+                // The helper waits for this before resolving the request or launching the server.
+                if (!CustomConsoleCommand.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var clientId) ||
+                    clientId != (uint)captureId || !CaptureIdentityMatches(run))
+                    throw new InvalidDataException("The console capture handshake sender could not be verified.");
+                pipe.WriteByte(1);
+                pipe.Flush();
+            }
             var readHandshake = Task.Run(() => ReadCaptureHandshake(pipe));
             if (Task.WhenAny(readHandshake, Task.Delay(TimeSpan.FromSeconds(15)))
                     .GetAwaiter().GetResult() != readHandshake)
@@ -94,7 +113,7 @@ internal static class WindowsConsoleProcess
                 _ = readHandshake.ContinueWith(task => _ = task.Exception,
                     CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted,
                     TaskScheduler.Default);
-                throw new TimeoutException("Minecraft capture host did not acknowledge the game process in time.");
+                throw new TimeoutException("The console capture host did not acknowledge the game process in time.");
             }
             var handshakePayload = readHandshake.GetAwaiter().GetResult();
             var handshakeText = Encoding.UTF8.GetString(handshakePayload);
@@ -102,19 +121,19 @@ internal static class WindowsConsoleProcess
             {
                 TryClearExitedMinecraftCapture(run, capture, captureStartTimeUtcTicks,
                     captureExecutablePath);
-                throw new InvalidDataException("Minecraft capture host rejected the fixed launch before starting a game process.");
+                throw new InvalidDataException("The console capture host rejected the launch before starting a game process.");
             }
             if (handshakeText.StartsWith("ERROR:", StringComparison.Ordinal))
-                throw new InvalidDataException("Minecraft capture host rejected the fixed launch.");
-            var handshake = MinecraftConsoleCapture.ParseHandshake(handshakePayload);
+                throw new InvalidDataException("The console capture host rejected the launch.");
+            var handshake = MinecraftConsoleCapture.ParseHandshake(handshakePayload, request.Version);
             run.ProcessId = handshake.ProcessId;
             using var process = Process.GetProcessById(handshake.ProcessId);
-            if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != handshake.StartTimeUtcTicks ||
-                !Path.GetFullPath(process.MainModule!.FileName)
-                    .Equals(Path.GetFullPath(run.ExecutablePath), StringComparison.OrdinalIgnoreCase) ||
+            var (serverStartTimeUtcTicks, _) = ReadNewProcessIdentity(process, run.ExecutablePath);
+            if (handshake.ProcessId == captureId || handshake.ProcessId == Environment.ProcessId ||
+                serverStartTimeUtcTicks != handshake.StartTimeUtcTicks ||
                 !Path.GetFullPath(handshake.ExecutablePath)
                     .Equals(Path.GetFullPath(run.ExecutablePath), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Minecraft capture returned an unexpected managed process identity.");
+                throw new InvalidDataException("The console capture host returned an unexpected game process identity.");
             return handshake.ProcessId;
         }
         finally
@@ -141,7 +160,7 @@ internal static class WindowsConsoleProcess
                 process.Refresh();
                 if (process.HasExited)
                     throw new InvalidDataException(
-                        "Minecraft capture host exited before its exact identity could be recorded.");
+                        "The launched process exited before its exact identity could be recorded.");
                 var started = process.StartTime.ToUniversalTime().Ticks;
                 var module = process.MainModule?.FileName;
                 if (!string.IsNullOrWhiteSpace(module))
@@ -149,7 +168,7 @@ internal static class WindowsConsoleProcess
                     var executable = Path.GetFullPath(module);
                     if (!executable.Equals(expected, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException(
-                            "Minecraft capture host identity could not be verified.");
+                            "The launched process identity could not be verified.");
                     return (started, executable);
                 }
             }
@@ -162,7 +181,7 @@ internal static class WindowsConsoleProcess
 
             if (wait.Elapsed >= TimeSpan.FromSeconds(2))
                 throw new InvalidDataException(
-                    "Minecraft capture host identity was not available in time.", lastFailure);
+                    "The launched process identity was not available in time.", lastFailure);
             Thread.Sleep(50);
         }
     }
@@ -255,11 +274,36 @@ internal static class WindowsConsoleProcess
     internal static void RequestTerrariaSave(Process process, ManagedRun run)
         => RequestFixedCommand(process, run, "save");
 
+    public static Task RequestCustomConsoleCommandAsync(Process process, ManagedRun run, string command,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows console command is required.");
+        if (!CustomConsoleCommand.IsValid(command))
+            throw new InvalidDataException("Enter one bounded game console command without control characters.");
+        if (run.Kind != GameKinds.Custom || run.OperationId == Guid.Empty ||
+            !MatchesRecordedProcess(process, run.ProcessId, run.StartTimeUtcTicks, run.ExecutablePath) ||
+            !CaptureIdentityMatches(run))
+            throw new InvalidOperationException("The exact Custom game and its console helper could not be verified.");
+        if (run.CustomExecutable?.Template.CommandTransport == "Stdin")
+            return CustomConsoleCommand.SendStdinAsync(process, run, command, cancellationToken);
+        if (run.CustomExecutable?.Template.CommandTransport != "WindowsConsole")
+            throw new InvalidOperationException("This Custom run has no Windows console command transport.");
+        WriteIsolatedCommand(process, run, command, custom: true, cancellationToken);
+        return Task.CompletedTask;
+    }
+
     private static void RequestFixedCommand(Process process, ManagedRun run, string command)
     {
         if (command is not ("stop" or "exit" or "save-all flush" or "save" or
                             "save hold" or "save query" or "save resume"))
             throw new InvalidOperationException("Unsupported fixed server action.");
+        WriteIsolatedCommand(process, run, command, custom: false, CancellationToken.None);
+    }
+
+    private static void WriteIsolatedCommand(Process process, ManagedRun run, string command,
+        bool custom, CancellationToken cancellationToken)
+    {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows console command is required.");
         var previous = ConsoleMembers().FirstOrDefault(id => id != Environment.ProcessId);
         FreeConsole();
@@ -270,7 +314,11 @@ internal static class WindowsConsoleProcess
             {
                 var members = ConsoleMembers();
                 var allowed = new HashSet<int> { process.Id, Environment.ProcessId };
-                if (CaptureIdentityMatches(run)) allowed.Add(run.ConsoleCaptureProcessId!.Value);
+                var helperMatches = CaptureIdentityMatches(run);
+                if (helperMatches) allowed.Add(run.ConsoleCaptureProcessId!.Value);
+                if (custom && (!helperMatches ||
+                    !MatchesRecordedProcess(process, run.ProcessId, run.StartTimeUtcTicks, run.ExecutablePath)))
+                    throw new InvalidOperationException("The exact Custom console identity changed before dispatch.");
                 if (members.Length != allowed.Count || members.Any(member => !allowed.Contains(member)))
                     throw new InvalidOperationException("Server console contains another process; no command was sent.");
                 var input = CreateFileW("CONIN$", 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
@@ -278,15 +326,23 @@ internal static class WindowsConsoleProcess
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not open the managed server console input.");
                 try
                 {
-                    var keys = (command + "\r").SelectMany(character => new[]
+                    var keys = new ConsoleInputRecord[(command.Length + 1) * 2];
+                    for (var i = 0; i <= command.Length; i++)
                     {
-                        new ConsoleInputRecord { EventType = 1, Key = new ConsoleKeyEvent
-                            { KeyDown = true, RepeatCount = 1, VirtualKeyCode = FixedCommandVirtualKey(character), UnicodeChar = character } },
-                        new ConsoleInputRecord { EventType = 1, Key = new ConsoleKeyEvent
-                            { KeyDown = false, RepeatCount = 1, VirtualKeyCode = FixedCommandVirtualKey(character), UnicodeChar = character } }
-                    }).ToArray();
+                        var character = i == command.Length ? '\r' : command[i];
+                        var key = custom ? CustomCommandKey(character) :
+                            new ConsoleKeyEvent { VirtualKeyCode = FixedCommandVirtualKey(character) };
+                        key.UnicodeChar = character;
+                        key.RepeatCount = 1;
+                        key.KeyDown = true;
+                        keys[i * 2] = new ConsoleInputRecord { EventType = 1, Key = key };
+                        key.KeyDown = false;
+                        keys[i * 2 + 1] = new ConsoleInputRecord { EventType = 1, Key = key };
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (!WriteConsoleInputW(input, keys, (uint)keys.Length, out var written) || written != keys.Length)
                         throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not send the managed server command.");
+                    if (custom) return;
                     if (command is "stop" or "exit")
                     {
                         if (!process.WaitForExit(90000))
@@ -310,6 +366,16 @@ internal static class WindowsConsoleProcess
         _ => (ushort)char.ToUpperInvariant(character)
     };
 
+    private static ConsoleKeyEvent CustomCommandKey(char character)
+    {
+        if (character == '\r') return new() { VirtualKeyCode = 13 };
+        var mapped = VkKeyScanW(character);
+        var shift = mapped >> 8;
+        // VK_PACKET carries Unicode without synthesizing control/alt shortcuts.
+        if (mapped < 0 || shift is not (0 or 1)) return new() { VirtualKeyCode = 0xE7 };
+        return new() { VirtualKeyCode = (byte)mapped, ControlKeyState = shift == 1 ? 0x10u : 0 };
+    }
+
     internal static bool CaptureIdentityMatches(ManagedRun run)
     {
         if (run.ConsoleCaptureProcessId is null || run.ConsoleCaptureStartTimeUtcTicks is null ||
@@ -319,10 +385,28 @@ internal static class WindowsConsoleProcess
         try
         {
             using var capture = Process.GetProcessById(run.ConsoleCaptureProcessId.Value);
-            return !capture.HasExited &&
-                capture.StartTime.ToUniversalTime().Ticks == run.ConsoleCaptureStartTimeUtcTicks &&
-                Path.GetFullPath(capture.MainModule!.FileName).Equals(
-                    Path.GetFullPath(run.ConsoleCaptureExecutablePath), StringComparison.OrdinalIgnoreCase);
+            return MatchesRecordedProcess(capture, run.ConsoleCaptureProcessId,
+                run.ConsoleCaptureStartTimeUtcTicks, run.ConsoleCaptureExecutablePath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception or
+                                   NotSupportedException or IOException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool MatchesRecordedProcess(Process process, int? expectedId,
+        long? expectedStartTimeUtcTicks, string? expectedExecutable)
+    {
+        if (expectedId is null or <= 0 || expectedStartTimeUtcTicks is null or <= 0 ||
+            string.IsNullOrWhiteSpace(expectedExecutable)) return false;
+        try
+        {
+            process.Refresh();
+            return process.Id == expectedId && !process.HasExited &&
+                process.StartTime.ToUniversalTime().Ticks == expectedStartTimeUtcTicks &&
+                process.MainModule?.FileName is { } image &&
+                Path.GetFullPath(image).Equals(Path.GetFullPath(expectedExecutable), StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception or
                                    NotSupportedException or IOException)
@@ -469,6 +553,9 @@ internal static class WindowsConsoleProcess
     [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "WriteConsoleInputW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool WriteConsoleInputW(IntPtr input, ConsoleInputRecord[] records, uint length, out uint written);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern short VkKeyScanW(char character);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

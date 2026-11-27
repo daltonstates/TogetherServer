@@ -3,6 +3,7 @@ import { changeJson, errorMessage, getJson } from '../../api'
 import type { ConfirmationOptions } from '../../Confirmation'
 import {
   parseActionResult,
+  parseBasicResult,
   parseBrowseResult,
   parseCustomScriptResult,
   parseDiscovery,
@@ -13,6 +14,7 @@ import {
   parseMinecraftDiscovery,
   parseMinecraftInstallResult,
   parseServerBrowseResult,
+  parseServerTemplateResult,
   parseWorldBrowseResult,
   type ActionResult,
   type AppInstanceView,
@@ -23,6 +25,7 @@ import {
   type Snapshot
 } from '../../contracts'
 import type { CustomPort, Profile } from '../../GameProfile'
+import { newServerTemplate, portableTemplate, savedRconBindingMatches, updateExecutableTemplate } from '../../serverTemplates'
 import type { MinecraftDiscovery, MinecraftInstallation } from '../../MinecraftSetup'
 import {
   hasSensitiveSetupDraft,
@@ -281,6 +284,9 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
     customScriptEditVersionRef.current = {}
   }
 
+  const hasSavedRconPassword = (profile: Profile) => snapshot?.mode === 'Host' &&
+    !!snapshot.templateRconConfigured?.[profile.id] && savedRconBindingMatches(profile, snapshot.settings.profiles.find(saved => saved.id === profile.id))
+
   const saveSetup = async (startAfterSave = false) => {
     if (!draft) return
     const profile = draft.profiles.find(item => item.id === activeProfileId) ?? draft.profiles[0]
@@ -296,8 +302,14 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
       return
     }
     const password = passwords[profile.id] ?? ''
-    if (password && !isValidGamePassword(password)) {
+    if (profile.kind === 'Valheim' && password && !isValidGamePassword(password)) {
       setNotice({ good: false, text: 'Use a server password of 5 to 64 characters without control characters.' })
+      return
+    }
+    const executable = profile.kind === 'Custom' ? profile.customExecutable : null
+    const usesRcon = executable?.template.commandTransport === 'Rcon'
+    if (startAfterSave && usesRcon && !password && !hasSavedRconPassword(profile)) {
+      setNotice({ good: false, text: 'Enter the RCON password in Server app before starting.' })
       return
     }
     setPending('save')
@@ -305,7 +317,10 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
     try {
       let result: ActionResult | null = null
       if (dirty) {
-        result = await changeAction('/api/local/settings', 'PUT', draft)
+        const settings = executable ? { ...draft, profiles: draft.profiles.map(item => item.id === profile.id
+          ? { ...item, customExecutable: { ...executable, workingDirectory: executable.workingDirectory.trim() || item.worldDirectory.trim() } }
+          : item) } : draft
+        result = await changeAction('/api/local/settings', 'PUT', settings)
         applySnapshot(result.snapshot)
         if (!result.ok) { setNotice({ good: false, text: result.message }); return }
         acceptSavedSettings(result.snapshot.settings)
@@ -316,12 +331,17 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
         if (!result.ok) { setNotice({ good: false, text: result.message }); return }
         setPasswords(current => ({ ...current, [profile.id]: '' }))
       }
-      if (profile.kind === 'Custom' && !customScriptsSaved[profile.id]) {
+      if (profile.kind === 'Custom' && !executable && !customScriptsSaved[profile.id]) {
         const scripts = customScripts[profile.id] ?? { start: '', status: '', stop: '' }
         result = await changeAction(`/api/local/profiles/${profile.id}/custom-scripts`, 'PUT', scripts)
         applySnapshot(result.snapshot)
         if (!result.ok) { setNotice({ good: false, text: result.message }); return }
         setCustomScriptsSaved(current => ({ ...current, [profile.id]: true }))
+      }
+      if (usesRcon && password) {
+        const stored = await changeJson(`/api/local/profiles/${profile.id}/template-rcon-password`, 'PUT', parseBasicResult, { password })
+        if (!stored.ok) { setNotice({ good: false, text: stored.message }); return }
+        setPasswords(current => ({ ...current, [profile.id]: '' }))
       }
       const passwordWasConfigured = snapshot?.mode === 'Host' && snapshot.passwordConfigured[profile.id]
       const needsPassword = profile.kind === 'Valheim' && !password && !passwordWasConfigured
@@ -403,11 +423,60 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
     }
   }
 
-  const browseCustomDirectory = async (profile: Profile) => {
+  const browseCustomDirectory = async (profile: Profile, target: 'save' | 'working' = 'save') => {
     setPending(profile.id)
     try {
       const result = await changeJson('/api/local/custom/browse-working-directory', 'POST', parseBrowseResult)
-      if (result.ok && result.path) updateProfile(profile.id, { worldDirectory: result.path })
+      if (result.ok && result.path) updateProfile(profile.id, target === 'working' && profile.customExecutable
+        ? { customExecutable: { ...profile.customExecutable, workingDirectory: result.path } }
+        : { worldDirectory: result.path })
+      if (result.code !== 'Canceled') setNotice({ good: result.ok, text: result.message })
+    } catch (error) { setNotice({ good: false, text: errorMessage(error) }) }
+    finally { setPending('') }
+  }
+
+  const browseCustomExecutable = async (profile: Profile) => {
+    setPending(profile.id)
+    try {
+      const result = await changeJson('/api/local/server-templates/browse-executable', 'POST', parseBrowseResult)
+      if (result.ok && result.path) updateProfile(profile.id, { executablePath: result.path })
+      if (result.code !== 'Canceled') setNotice({ good: result.ok, text: result.message })
+    } catch (error) { setNotice({ good: false, text: errorMessage(error) }) }
+    finally { setPending('') }
+  }
+
+  const changeCustomMode = (profile: Profile, mode: 'executable' | 'scripts') => {
+    if (profile.kind !== 'Custom' || freshWorldsOnly) return
+    const useExecutable = mode === 'executable'
+    if (!!profile.customExecutable === useExecutable) return
+    const options = useExecutable ? newServerTemplate(profile.id, profile.gamePort) : null
+    if (options) options.template.name = profile.custom?.gameName ?? ''
+    setPasswords(current => ({ ...current, [profile.id]: '' }))
+    updateProfile(profile.id, { customExecutable: options, executablePath: '' })
+  }
+
+  const importServerTemplate = async (profile: Profile) => {
+    if (!profile.customExecutable || freshWorldsOnly) return
+    setPending(profile.id)
+    try {
+      const result = await changeJson('/api/local/server-templates/import', 'POST', parseServerTemplateResult)
+      if (result.code !== 'Canceled') setNotice({ good: result.ok, text: result.message })
+      if (!result.ok || !result.template) return
+      const template = result.template
+      updateProfile(profile.id, { ...updateExecutableTemplate(profile, template),
+        customExecutable: { ...profile.customExecutable, template, managementPort: template.defaultManagementPort },
+        gamePort: template.defaultGamePort })
+      setPasswords(current => ({ ...current, [profile.id]: '' }))
+    } catch (error) { setNotice({ good: false, text: errorMessage(error) }) }
+    finally { setPending('') }
+  }
+
+  const exportServerTemplate = async (profile: Profile) => {
+    if (!profile.customExecutable || freshWorldsOnly) return
+    setPending(profile.id)
+    try {
+      const result = await changeJson('/api/local/server-templates/export', 'POST', parseBasicResult,
+        { template: portableTemplate(profile.customExecutable.template) })
       if (result.code !== 'Canceled') setNotice({ good: result.ok, text: result.message })
     } catch (error) { setNotice({ good: false, text: errorMessage(error) }) }
     finally { setPending('') }
@@ -485,7 +554,7 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
     setImportReview(null)
     if (freshWorldsOnly && (kind === 'Custom' || kind === 'Factorio' || kind === 'Terraria')) {
       setNotice({ good: false, text: kind === 'Custom'
-        ? 'Custom scripts are disabled in staging so they cannot reference production files.'
+        ? 'Custom games are unavailable in fresh-world-only staging.'
         : 'This preview needs an existing save, so it is unavailable in fresh-world-only staging.' })
       return
     }
@@ -502,16 +571,17 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
       setCustomScriptsSaved(current => { const next = { ...current }; delete next[profile.id]; return next })
       setCustomScriptsLoading(current => { const next = { ...current }; delete next[profile.id]; return next })
     }
+    const gamePort = kind === 'Valheim' ? (instance?.valheimPort ?? 2456)
+      : kind === 'MinecraftJava' ? (instance?.minecraftJavaPort ?? 25565)
+        : kind === 'MinecraftBedrock' ? (instance?.minecraftBedrockPort ?? 19132)
+          : kind === 'Factorio' ? 34197 : kind === 'Terraria' ? 7777 : (instance?.valheimPort ?? 2456)
     updateProfile(profile.id, { kind, name: '', serverName: '', crossplay: false, publicListing: false,
       worldId: '', worldSource: kind === 'Valheim' ? 'New' : 'Existing',
       worldDirectory: kind === 'Valheim' ? `${snapshot.managedWorldsRoot}\\${profile.id.replaceAll('-', '')}` : '',
-      gamePort: kind === 'Valheim' ? (instance?.valheimPort ?? 2456)
-        : kind === 'MinecraftJava' ? (instance?.minecraftJavaPort ?? 25565)
-          : kind === 'MinecraftBedrock' ? (instance?.minecraftBedrockPort ?? 19132)
-            : kind === 'Factorio' ? 34197 : kind === 'Terraria' ? 7777 : (instance?.valheimPort ?? 2456),
-      executablePath: '', minecraft: kind === 'MinecraftJava' ? { serverJarPath: '' } : null,
+      gamePort, executablePath: '', minecraft: kind === 'MinecraftJava' ? { serverJarPath: '' } : null,
       factorio: kind === 'Factorio' ? { rconPort: 27015 } : null,
       custom: kind === 'Custom' ? { gameName: '', primaryProtocol: 'UDP', shareJoinAddress: true, additionalPorts: [] } : null,
+      customExecutable: kind === 'Custom' ? newServerTemplate(profile.id, gamePort) : null,
       crashRecovery: { enabled: false }, backups: { enabled: false, retentionCount: 5, minimumFreeSpaceMb: 1024 },
       maintenance: { enabled: false, message: '' } })
   }
@@ -649,7 +719,7 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
     if (pausedSetupProfileId !== id) setSetupStep('review')
     setPausedSetupProfileId(null)
     setShowSetup(true)
-    if (snapshot?.mode === 'Host' && snapshot.settings.profiles.some(profile => profile.id === id && profile.kind === 'Custom'))
+    if (snapshot?.mode === 'Host' && snapshot.settings.profiles.some(profile => profile.id === id && profile.kind === 'Custom' && !profile.customExecutable))
       void loadCustomScripts(id)
   }
 
@@ -776,8 +846,11 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
   const stepIssues = editedProfile ? getStepIssues(setupStep, editedProfile,
     snapshot?.mode === 'Host' && !!snapshot.passwordConfigured[editedProfile.id], passwords[editedProfile.id] ?? '',
     customScripts[editedProfile.id], !!customScriptsSaved[editedProfile.id]) : []
-  const customScriptsChanged = !!editedProfile && editedProfile.kind === 'Custom' && !customScriptsSaved[editedProfile.id] &&
+  const customScriptsChanged = !!editedProfile && editedProfile.kind === 'Custom' && !editedProfile.customExecutable && !customScriptsSaved[editedProfile.id] &&
     !!customScripts[editedProfile.id] && Object.values(customScripts[editedProfile.id]).some(value => value.trim().length > 0)
+  const templateRconConfigured = !!editedProfile && hasSavedRconPassword(editedProfile)
+  const rconStartBlocked = editedProfile?.customExecutable?.template.commandTransport === 'Rcon' &&
+    !templateRconConfigured && !passwords[editedProfile.id]
 
   return {
     draft,
@@ -798,6 +871,8 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
     setupIssues,
     stepIssues,
     customScriptsChanged,
+    templateRconConfigured,
+    rconStartBlocked,
     setupRef,
     sensitiveDraft: hasSensitiveSetupDraft(passwords, customScripts, customScriptsSaved),
     edit,
@@ -814,6 +889,10 @@ export function useHostSetup({ snapshot, pending, setPending, setNotice, applySn
     addCustomPort,
     removeCustomPort,
     browseCustomDirectory,
+    browseCustomExecutable,
+    changeCustomMode,
+    importServerTemplate,
+    exportServerTemplate,
     browseFactorio,
     browseTerraria,
     applyMinecraftInstallation,

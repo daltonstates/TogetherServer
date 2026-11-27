@@ -4,7 +4,17 @@ TogetherServer has built-in Valheim, Minecraft Java, Minecraft Bedrock, Factorio
 
 ## Custom game versus built-in support
 
-Use **Custom game** to try an owner-installed server through protected Start, Status/players, and Stop PowerShell actions. Friends still submit only a saved profile ID and fixed typed action; they never submit script content. Player data is display-only until contract v2 and the guided live certification establish owner-certified control for the exact scripts/world/directory/ports. That certification can enable guarded remote Stop, Restart, replacement, and idle shutdown, but it is not official game support or independent proof of the game's implementation.
+Use **Custom game** and **Server executable** to add an owner-installed dedicated
+server through the [portable template format](development/server-templates.md).
+A template can select a supported status protocol, log source, command transport,
+and graceful Stop command. Its player counts are display-only. New games that
+use these options can be added while the app is running.
+
+**Advanced PowerShell scripts** supports owner-protected Start, Status/players,
+and Stop actions. Contract v2 and a guided live certification can authorize
+guarded remote Stop, Restart, replacement, and idle shutdown for the exact
+scripts, world, directory, and ports. Both Custom modes use the fixed Friend
+requests for saved profiles. An official driver requires its own acceptance.
 
 Promote a popular custom setup to a built-in driver only after replacing script trust with reviewed typed settings and the game-specific evidence below. Candidate priorities are tracked in [the game support catalog](08-GAME-SUPPORT-CATALOG.md).
 
@@ -38,7 +48,13 @@ Factorio is the copy-first example for games whose server consumes one save arti
 
 Terraria similarly imports a hash-verified `.wld` copy and launches only an owner-installed `TerrariaServer.exe` with fixed world and port arguments. Its local TCP probe does not provide a trusted player count or real game readiness, so Friend and automatic Stop remain unavailable. A local owner can request the fixed `exit` action for the exact managed process. Real client and saved-world acceptance remain open.
 
-Display logs are a separate explicit registry, not an automatic side effect of adding a driver. An adapter may read only the app-owned path derived from the exact managed-run operation ID. It must use the shared bounded cursor reader and sanitizer, return typed missing/ended/unsupported/unavailable states, and remain completely outside readiness, player counts, Stop/replacement permits, automatic shutdown, crash recovery, and process identity. Minecraft Java and Bedrock use the reviewed same-executable console host to drain bounded stdout/stderr while leaving stdin on the isolated Windows console for the fixed `stop` action. Do not replace that with an unrestricted command channel or a parent-process pipe that disappears on Host restart. Custom remote logs remain unsupported.
+Display logs use the app-owned path derived from the exact managed-run operation
+ID. The shared cursor reader and sanitizer enforce limits and return typed
+source states. Display output has no lifecycle authority. The persistent
+capture helper supports stdout/stderr and owner-approved file logs for executable
+Custom runs. The owner console verifies the recorded run before sending a
+command. The built-in fixed Stop and save actions retain their reviewed command
+paths. Custom logs and command input are local to Host mode.
 
 ## Required evidence
 

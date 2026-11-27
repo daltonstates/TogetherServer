@@ -1,3 +1,5 @@
+import type { CustomExecutableOptions } from './serverTemplates'
+
 export type GameKind = 'Fixture' | 'Valheim' | 'MinecraftJava' | 'MinecraftBedrock' | 'Factorio' | 'Terraria' | 'Custom'
 
 export type CustomPort = {
@@ -33,6 +35,7 @@ export type Profile = {
   minecraft?: { serverJarPath: string } | null
   factorio?: { rconPort: number } | null
   custom?: CustomGameOptions | null
+  customExecutable?: CustomExecutableOptions | null
   crashRecovery?: { enabled: boolean } | null
   backups?: { enabled: boolean; retentionCount: number; minimumFreeSpaceMb: number } | null
   maintenance?: { enabled: boolean; message: string } | null
@@ -44,6 +47,6 @@ export function gameLabel(kind: string): string {
       kind === 'Factorio' ? 'Factorio (preview)' : kind === 'Terraria' ? 'Terraria (preview)' : kind
 }
 
-export function profileGameLabel(profile: Pick<Profile, 'kind' | 'custom'>): string {
-  return profile.kind === 'Custom' ? profile.custom?.gameName?.trim() || 'Custom game' : gameLabel(profile.kind)
+export function profileGameLabel(profile: Pick<Profile, 'kind' | 'custom' | 'customExecutable'>): string {
+  return profile.kind === 'Custom' ? profile.customExecutable?.template.name.trim() || profile.custom?.gameName?.trim() || 'Custom game' : gameLabel(profile.kind)
 }

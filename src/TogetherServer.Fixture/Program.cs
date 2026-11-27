@@ -3,6 +3,9 @@ using System.IO.Pipes;
 using System.Text.Json;
 
 // A disposable stand-in for a game server. It never reads or writes a world.
+if (args is ["--synthetic-template-console", ..])
+    return await CustomTemplateFixture.RunAsync(args);
+
 var pipeIndex = Array.IndexOf(args, "--stop-pipe");
 if (pipeIndex < 0 || pipeIndex + 1 >= args.Length || string.IsNullOrWhiteSpace(args[pipeIndex + 1]))
 {

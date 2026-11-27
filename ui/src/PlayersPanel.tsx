@@ -3,7 +3,7 @@ import { DismissibleNotice } from './DismissibleNotice'
 import { Icon } from './Icon'
 import type { ActivityEvent, Run } from './contracts'
 import type { Profile } from './GameProfile'
-import { playerCountPresentation } from './playerCountPresentation'
+import { customDisplayOnlyCount, playerCountPresentation } from './playerCountPresentation'
 export { playerCountAvailability } from './playerCountPresentation'
 import './players.css'
 
@@ -22,6 +22,7 @@ function sourceLabel(source: string | null) {
     FactorioReady: 'Factorio admin connection',
     CustomCertifiedReady: 'Custom script · Owner tested',
     CustomScriptReady: 'Custom status script (display only)',
+    CustomStatusAnswered: 'Custom game query (display only)',
     ObservationStale: 'Count out of date',
     ObservationPending: 'Waiting for a count'
   }
@@ -57,7 +58,7 @@ export type PlayersPanelProps = {
   refreshing: boolean
   disabled: boolean
   onRefresh: () => void
-  profile?: Pick<Profile, 'kind' | 'crossplay'>
+  profile?: Pick<Profile, 'kind' | 'crossplay' | 'customExecutable'>
   onOpenLogs?: () => void
   onCheckHealth?: () => void
   onOpenHelp?: () => void
@@ -66,7 +67,8 @@ export type PlayersPanelProps = {
 export function playerCountDriverHelp(profile?: PlayersPanelProps['profile']): string {
   switch (profile?.kind) {
     case 'Terraria': return 'Terraria preview can check its port but cannot confirm readiness or count players. Friend Stop and automatic shutdown stay off.'
-    case 'Custom': return 'Custom counts need an owner control test before they can allow Friend Stop or automatic shutdown. Review the test in server health.'
+    case 'Custom': return profile.customExecutable ? 'The configured status check can show a game-reported count. This template cannot use the count for Friend Stop or automatic shutdown.' :
+      'Custom counts need an owner control test before they can allow Friend Stop or automatic shutdown. Review the test in server health.'
     case 'Valheim': return profile.crossplay
       ? 'Valheim Crossplay needs a reply from the game to count players. Its server log cannot replace a missing reply.'
       : 'Valheim uses its status reply or a complete, consistent server log to count players. Missing information leaves the count unavailable.'
@@ -83,6 +85,8 @@ export function PlayersPanel({ run, activity = [], nowMs, refreshing, disabled, 
   const recent = activity.filter(item => item.profileId === run.profileId && item.category === 'Players')
     .sort((a, b) => Date.parse(b.occurredUtc) - Date.parse(a.occurredUtc)).slice(0, 5)
   const evidence = playerCountPresentation(run, nowMs, refreshing)
+  const displayOnly = customDisplayOnlyCount(run, nowMs)
+  const displayedCount = evidence.count ?? displayOnly
   const trustedNow = evidence.count !== null
   const deadline = evidence.count === 0 ? run.autoShutdownAtUtc : null
   const deadlineMs = deadline ? Date.parse(deadline) : NaN
@@ -103,7 +107,8 @@ export function PlayersPanel({ run, activity = [], nowMs, refreshing, disabled, 
     <div className="players-overview">
       <div className="players-stat" role="group" aria-labelledby={`players-count-${run.profileId}`}>
         <div className="players-stat-heading"><Icon name="users" size={19} /><h4 id={`players-count-${run.profileId}`}>Players online</h4></div>
-        <strong className="players-count-value" aria-label={evidence.count === null ? 'Player count unavailable' : undefined}>{countLabel(run, evidence.count)}</strong>
+        <strong className="players-count-value" aria-label={displayedCount === null ? 'Player count unavailable' : undefined}>{countLabel(run, displayedCount)}</strong>
+        {displayOnly !== null && <small>Display only</small>}
       </div>
       <div className="players-stat" role="group" aria-labelledby={`players-timer-${run.profileId}`}>
         <div className="players-stat-heading"><Icon name="clock" size={19} /><h4 id={`players-timer-${run.profileId}`}>Empty-server timer</h4></div>
@@ -139,7 +144,7 @@ export function PlayersPanel({ run, activity = [], nowMs, refreshing, disabled, 
         <summary>Player-count help</summary>
         <div className="players-detail-content">
           <p>{playerCountDriverHelp(profile)}</p>
-          <p>Friends and the idle timer can stop this server only after a fresh check shows no players. The Host can stop it manually.</p>
+          {!profile?.customExecutable && <p>Friends and the idle timer can stop this server only after a fresh check shows no players. The Host can stop it manually.</p>}
           {!trustedNow && <div className="players-help-actions">
             {onOpenLogs && <Button className="secondary" onClick={onOpenLogs}><Icon name="logs" />Open logs</Button>}
             {onCheckHealth && <Button className="secondary" disabled={disabled || refreshing} onClick={onCheckHealth}><Icon name="server" />Check server health</Button>}

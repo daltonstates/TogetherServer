@@ -3,6 +3,9 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using TogetherServer;
 
+if (MinecraftConsoleCapture.IsCommand(args))
+    return await MinecraftConsoleCapture.RunAsync(args);
+
 var root = Path.GetFullPath("local-data/custom-checks/" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 var passed = 0;
@@ -540,8 +543,11 @@ await Check("contract v2 rejects stale wrong and contradictory proofs", async ()
       """, "contradict");
 });
 
+// This creates isolated Windows consoles and belongs only to the guarded release suite.
+await Check("native executable Custom stdin, reattachment and file logs", () => CustomExecutableJourney.RunAsync(root));
+
 Console.WriteLine($"Custom game checks: {passed} passed, {failed} failed. Data: {root}");
-Environment.ExitCode = failed == 0 ? 0 : 1;
+return failed == 0 ? 0 : 1;
 
 sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
 {

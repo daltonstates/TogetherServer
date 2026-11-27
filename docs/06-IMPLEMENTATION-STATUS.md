@@ -43,6 +43,12 @@ history; published versions have their own
   retries. Silence, malformed or contradictory replies remain Unknown.
   Remote and automatic Stop require a fresh trusted zero inside the lifecycle
   gate; local owner Stop remains available separately.
+- Executable Custom profiles accept portable, versioned templates and local
+  executable/folder bindings. The Host can read capped run output, send a
+  game command through a supported transport, and request a configured
+  graceful Stop. Game query counts are display-only. The schema and example
+  are linked from the [template authoring guide](development/server-templates.md).
+  Storage schema 6 protects pinned executable-run state from older builds.
 
 ## Open work and acceptance limits
 
@@ -66,6 +72,11 @@ history; published versions have their own
   checks. Hosted or synthetic results do not close them.
 - Minecraft remains fixture-tested. Factorio and Terraria remain previews;
   Terraria has no trusted occupancy and cannot use Friend or automatic Stop.
+- Executable Custom profiles have code-only and synthetic contract checks.
+  The guarded native console journey, packaged setup UI, RCON socket ownership
+  on an actual server, app restart with a live server, and real join/save
+  acceptance require a separately approved Windows test session. Run that
+  journey through the [guarded suite](development/testing.md).
 - Real-game live capture requires the
   [six-stage exact-installation acceptance](10-SHARED-WORLD-LIVE-SAVE-ACCEPTANCE.md).
   No real installation is accepted by source or fixture checks.
@@ -74,6 +85,13 @@ history; published versions have their own
   was in QuietTime. Full native acceptance remains incomplete.
 
 ## Current delivery
+
+The executable Custom candidate passed the 74-group code-only gate and all
+1,490 React tests in an isolated checkout. The final run-recovery adjustment
+was checked with 133 targeted React tests and the focused template source
+groups. The standalone Windows bundle built with a Vite chunk-size warning.
+The guarded process and actual-server checks remain open. The test account
+skipped existing synthetic symbolic-link cases.
 
 [Preview 0.3.3.10](https://github.com/daltonstates/TogetherServer/releases/tag/v0.3.3.10)
 is published from application source `c84973f2096f1b697e978e2badf54fc999a3a5de`.

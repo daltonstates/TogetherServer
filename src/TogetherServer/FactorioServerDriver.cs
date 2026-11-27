@@ -156,32 +156,37 @@ internal static class FactorioRcon
     private const int CommandResponseType = 0;
     private const int MaximumPacketBytes = 64 * 1024;
 
-    public static string Execute(int port, string password, string command, bool allowDisconnect = false)
+    public static string Execute(int port, string password, string command, bool allowDisconnect = false) =>
+        ExecuteAsync(port, password, command, allowDisconnect, CancellationToken.None).GetAwaiter().GetResult();
+
+    internal static async Task<string> ExecuteAsync(int port, string password, string command, bool allowDisconnect,
+        CancellationToken cancellationToken, Action<IPEndPoint>? verifyConnection = null)
     {
         if (port is < 1 or > 65535 || string.IsNullOrWhiteSpace(password) ||
             string.IsNullOrWhiteSpace(command) || command.Length > 4096)
             throw new InvalidDataException("The fixed Factorio RCON request is invalid.");
         using var client = new TcpClient(AddressFamily.InterNetwork);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        client.ConnectAsync(IPAddress.Loopback, port, timeout.Token).GetAwaiter().GetResult();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        var token = timeout.Token;
+        await client.ConnectAsync(IPAddress.Loopback, port, token);
+        verifyConnection?.Invoke((IPEndPoint)client.Client.LocalEndPoint!);
         using var stream = client.GetStream();
-        stream.ReadTimeout = 2000;
-        stream.WriteTimeout = 2000;
         const int authId = 1051;
-        WritePacket(stream, authId, AuthType, password);
+        await WritePacketAsync(stream, authId, AuthType, password, token);
         RconPacket auth = default;
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            auth = ReadPacket(stream);
+            auth = await ReadPacketAsync(stream, token);
             if (auth.Type == AuthResponseType) break;
         }
         if (auth.Type != AuthResponseType || auth.Id != authId)
             throw new UnauthorizedAccessException("Factorio RCON authentication failed.");
         const int commandId = 1052;
-        WritePacket(stream, commandId, CommandType, command);
+        await WritePacketAsync(stream, commandId, CommandType, command, token);
         try
         {
-            var response = ReadPacket(stream);
+            var response = await ReadPacketAsync(stream, token);
             if (response.Id != commandId || response.Type != CommandResponseType)
                 throw new InvalidDataException("Factorio RCON returned an unexpected response.");
             return response.Body;
@@ -192,7 +197,7 @@ internal static class FactorioRcon
         }
     }
 
-    private static void WritePacket(Stream stream, int id, int type, string body)
+    private static ValueTask WritePacketAsync(Stream stream, int id, int type, string body, CancellationToken token)
     {
         var bytes = Encoding.UTF8.GetBytes(body);
         var length = checked(10 + bytes.Length);
@@ -202,18 +207,17 @@ internal static class FactorioRcon
         BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(4, 4), id);
         BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(8, 4), type);
         bytes.CopyTo(packet.AsSpan(12));
-        stream.Write(packet);
-        stream.Flush();
+        return stream.WriteAsync(packet.AsMemory(), token);
     }
 
-    private static RconPacket ReadPacket(Stream stream)
+    private static async ValueTask<RconPacket> ReadPacketAsync(Stream stream, CancellationToken token)
     {
-        Span<byte> lengthBytes = stackalloc byte[4];
-        stream.ReadExactly(lengthBytes);
+        var lengthBytes = new byte[4];
+        await stream.ReadExactlyAsync(lengthBytes, token);
         var length = BinaryPrimitives.ReadInt32LittleEndian(lengthBytes);
         if (length is < 10 or > MaximumPacketBytes) throw new InvalidDataException("Factorio RCON packet length is invalid.");
         var payload = new byte[length];
-        stream.ReadExactly(payload);
+        await stream.ReadExactlyAsync(payload, token);
         if (payload[^1] != 0 || payload[^2] != 0)
             throw new InvalidDataException("Factorio RCON packet terminators are invalid.");
         var id = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(0, 4));

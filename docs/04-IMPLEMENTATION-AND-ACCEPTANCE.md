@@ -57,6 +57,19 @@ approved separate PC or unattended Windows session. Hidden/tray mode and
 - Test the game-driver registry with Valheim, Java, Bedrock, Factorio preview, an isolated synthetic driver, and fail-closed handling of unknown kinds. For each real driver, verify its declared ports, start-time conflict check, local listener diagnostics, readiness evidence, online-player count, and graceful stop. A local open port or count reply must not be recorded as public reachability.
 - Test the explicit Custom driver separately: scripts stay Host-only and Windows-protected; the long-running Start wrapper retains verifiable process identity; Status/players uses bounded strict contract-v2 JSON and timeouts; local Stop requires the wrapper to exit; uncertified or mismatched counts never authorize lifecycle actions; and the complete owner certification proves zero/positive/zero, final-zero race protection, wrapper exit, restart, saved-change confirmation, persistence, and invalidation. Certified Custom remains owner-certified compatibility evidence, never official support for the selected game.
 
+## Executable Custom acceptance
+
+- Source checks cover the portable schema and typed arguments, bounded command
+  input, exact-run command and archive rejection, Host-only captured logs,
+  display-only occupancy, and the Windows TCP ownership rules for RCON.
+- On a separate approved Windows test session, the guarded CustomChecks journey
+  launches the disposable fixture, verifies console and file output, reattaches
+  from stored run state, sends an stdin command, and confirms the recorded
+  process exits on Stop. Verify the packaged setup dialog, an actual Host app
+  restart, native console input, and the selected game management endpoint
+  separately. Record a real client join and recognizable saved change across
+  Stop and restart for each game installation used for real acceptance.
+
 ## Slice 3 — Real Valheim and friend smoke
 
 - Use the owner-installed, owner-approved Valheim Dedicated Server. Verify the selected build, actual startup/readiness, game ports, graceful Ctrl+C-equivalent stop, save folder, and recognizable world change across stop/restart against [upstream guidance](https://www.valheimgame.com/support/a-guide-to-dedicated-servers/). Do not download or accept terms on the owner's behalf.

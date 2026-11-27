@@ -1,6 +1,7 @@
 import { ContractError, parseProfiles, type ActionResult, type CustomScriptBundle, type Settings } from './contracts'
 import type { Profile } from './GameProfile'
 import type { SetupStep } from './features/setup/HostSetupDialog'
+import { portableTemplate } from './serverTemplates'
 
 type DraftStorage = Pick<Storage, 'getItem' | 'removeItem'>
 type StorageProvider<T> = () => T
@@ -56,6 +57,8 @@ export function serializeProtectedSetupDraft(profiles: Profile[], step: SetupSte
     custom: selected.custom ? { gameName: selected.custom.gameName, primaryProtocol: selected.custom.primaryProtocol,
       shareJoinAddress: selected.custom.shareJoinAddress, additionalPorts: selected.custom.additionalPorts.map(port => ({ protocol: port.protocol,
         port: port.port, label: port.label, family: port.family })) } : null,
+    ...(selected.customExecutable && { customExecutable: { template: portableTemplate(selected.customExecutable.template),
+      workingDirectory: selected.customExecutable.workingDirectory, managementPort: selected.customExecutable.managementPort } }),
     backups: selected.backups ? { enabled: selected.backups.enabled, retentionCount: selected.backups.retentionCount, minimumFreeSpaceMb: selected.backups.minimumFreeSpaceMb } : null,
     crashRecovery: selected.crashRecovery ? { enabled: selected.crashRecovery.enabled } : null,
     maintenance: selected.maintenance ? { enabled: selected.maintenance.enabled, message: selected.maintenance.message } : null,

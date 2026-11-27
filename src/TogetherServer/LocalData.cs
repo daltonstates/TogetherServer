@@ -65,6 +65,7 @@ public sealed class ServerProfile
     public MinecraftOptions? Minecraft { get; set; }
     public FactorioOptions? Factorio { get; set; }
     public CustomGameOptions? Custom { get; set; }
+    public CustomExecutableOptions? CustomExecutable { get; set; }
     public CrashRecoveryOptions CrashRecovery { get; set; } = new();
     public BackupOptions Backups { get; set; } = new();
     public MaintenanceOptions Maintenance { get; set; } = new();
@@ -121,6 +122,7 @@ public sealed class ManagedRun
     public string ServerArtifactPath { get; set; } = "";
     public string StopPipeName { get; set; } = "";
     public string LogPath { get; set; } = "";
+    public CustomExecutableOptions? CustomExecutable { get; set; }
     public int? ConsoleCaptureProcessId { get; set; }
     public long? ConsoleCaptureStartTimeUtcTicks { get; set; }
     public string ConsoleCaptureExecutablePath { get; set; } = "";
@@ -145,7 +147,7 @@ internal sealed class PairingPersistentState
 public sealed class LocalData : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-    internal const int CurrentStorageSchemaVersion = 5;
+    internal const int CurrentStorageSchemaVersion = 6;
     internal const int CurrentPairingSchemaVersion = 3;
     private const string PairingStateFile = "pairing-state.protected";
     private const string StorageSchemaFile = "storage-schema.json";
@@ -686,12 +688,12 @@ public sealed class LocalData : IDisposable
         }
         while (schema.Version < supportedStorageSchemaVersion)
         {
-            if (schema.Version is not (1 or 2 or 3 or 4))
+            if (schema.Version is not (1 or 2 or 3 or 4 or 5))
                 throw new InvalidDataException(
                     $"Storage schema {schema.Version} cannot be migrated safely by this TogetherServer build.");
 
-            // Advance the directory marker before protected authorization state.
-            // A previous executable must refuse this root before reading sharing grants.
+            // Advance the directory marker before writing newer authorization or
+            // executable Custom run state. Older builds cannot safely interpret either.
             schema.Version = supportedStorageSchemaVersion;
             Save(StorageSchemaFile, schema);
             MigratePairingState();

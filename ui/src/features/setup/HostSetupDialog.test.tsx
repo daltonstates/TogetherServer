@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { HostSetupDialog, getSetupIssues } from './HostSetupDialog'
 import type { HostSnapshot, Settings } from '../../contracts'
 import type { Profile } from '../../GameProfile'
+import { newServerTemplate } from '../../serverTemplates'
 
 const profile: Profile = { id: '11111111-1111-4111-8111-111111111111', kind: 'Valheim', name: '', serverName: '', crossplay: false,
   publicListing: false, worldId: '', worldSource: 'New', worldDirectory: '', gamePort: 0, executablePath: '' }
@@ -13,10 +14,11 @@ function propsFor(editedProfile: Profile): ComponentProps<typeof HostSetupDialog
     draft: settings, savedProfiles: [], editedProfile, notice: null, pending: '', dirty: true, setupStep: 'review',
     setupIssues: getSetupIssues(editedProfile, false, '', undefined, false), stepIssues: [], discovery: null, minecraftDiscovery: null,
     sourceRoots: {}, passwords: {}, showPasswords: {}, minecraftSetupMode: {}, minecraftTerms: {}, customScripts: {}, customScriptsSaved: {}, customScriptsLoading: {},
-    customScriptsChanged: false, dataRecoveryBlocked: false, freshWorldsOnly: false,
+    customScriptsChanged: false, templateRconConfigured: false, rconStartBlocked: false, dataRecoveryBlocked: false, freshWorldsOnly: false,
     onCancel: vi.fn(), onFinishLater: vi.fn(), onAddProfile: vi.fn(), onStepChange: vi.fn(), onChangeGameKind: vi.fn(), onUpdateProfile: vi.fn(),
     onImportWorld: vi.fn(), onBrowseWorld: vi.fn(), onSourceRootChange: vi.fn(), onPasswordChange: vi.fn(), onShowPasswordChange: vi.fn(),
-    onBrowseCustomDirectory: vi.fn(), onBrowseFactorio: vi.fn(), onBrowseTerraria: vi.fn(), onMinecraftSetupModeChange: vi.fn(), onBrowseMinecraft: vi.fn(),
+    onBrowseCustomDirectory: vi.fn(), onBrowseCustomExecutable: vi.fn(), onChangeCustomMode: vi.fn(), onImportServerTemplate: vi.fn(), onExportServerTemplate: vi.fn(),
+    onBrowseFactorio: vi.fn(), onBrowseTerraria: vi.fn(), onMinecraftSetupModeChange: vi.fn(), onBrowseMinecraft: vi.fn(),
     onApplyMinecraftInstallation: vi.fn(), onScanMinecraft: vi.fn(), onInstallMinecraft: vi.fn(), onMinecraftTermsChange: vi.fn(), onScanValheim: vi.fn(),
     onBrowseServer: vi.fn(), onEditCustomScripts: vi.fn(), onUpdateCustomPort: vi.fn(), onAddCustomPort: vi.fn(), onRemoveCustomPort: vi.fn(),
     onRemoveProfile: vi.fn(), onSave: vi.fn() }
@@ -93,5 +95,27 @@ describe('Host setup review', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Apply suggested ports' }))
     expect(props.onUpdateProfile).toHaveBeenCalledWith(edited.id, { gamePort: 2458 })
     expect(props.onSave).not.toHaveBeenCalled()
+  })
+
+  it('reviews expanded arguments for an executable template and leaves RCON setup local', () => {
+    const options = newServerTemplate(profile.id, 27016)
+    const custom: Profile = { ...profile, kind: 'Custom', name: 'Game night', worldId: 'first-world',
+      executablePath: 'C:\\synthetic\\server.exe', worldDirectory: 'C:\\synthetic\\save', gamePort: 27016,
+      customExecutable: { ...options, template: { ...options.template, name: 'Custom fixture', arguments: ['--port={gamePort}', '{saveDirectory}'],
+        commandTransport: 'Rcon', defaultManagementPort: 27017 } } }
+    const props = { ...propsFor(custom), rconStartBlocked: true }
+    const view = render(<HostSetupDialog {...props} />)
+    exposeDialog(props)
+    const review = screen.getByRole('region', { name: 'Server launch preview' })
+    expect(within(review).getByText('--port=27016')).toBeVisible()
+    expect(within(review).getByText('Local RCON · 127.0.0.1:27017')).toBeVisible()
+    expect(within(review).getByText('No Stop command configured')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Save for later' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Save and start' })).toBeDisabled()
+    expect(screen.queryByLabelText(/RCON password/u)).not.toBeInTheDocument()
+    view.rerender(<HostSetupDialog {...props} setupStep="server" />)
+    fireEvent.click(screen.getByText('Logs and commands'))
+    expect(screen.getByLabelText(/^RCON password/u)).toHaveAttribute('type', 'password')
+    expect(screen.queryByText('Start script')).not.toBeInTheDocument()
   })
 })

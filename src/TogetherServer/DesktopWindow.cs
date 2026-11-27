@@ -138,7 +138,36 @@ internal sealed class DesktopWindow
         catch (Exception ex) when (ex is InvalidOperationException or TimeoutException) { return false; }
     }
 
-    public async Task<string?> PickFileAsync(string title, string filter, string? initialDirectory = null)
+    public Task<string?> PickFileAsync(string title, string filter, string? initialDirectory = null) =>
+        PickFileAsync(() =>
+        {
+            var dialog = new OpenFileDialog
+            {
+                Title = title,
+                Filter = filter,
+                CheckFileExists = true,
+                Multiselect = false,
+                RestoreDirectory = true
+            };
+            if (!string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory))
+                dialog.InitialDirectory = initialDirectory;
+            return dialog;
+        });
+
+    public Task<string?> PickSaveFileAsync(string title, string filter, string fileName) =>
+        PickFileAsync(() => new SaveFileDialog
+        {
+            Title = title,
+            Filter = filter,
+            FileName = fileName,
+            DefaultExt = "json",
+            AddExtension = true,
+            CheckPathExists = true,
+            OverwritePrompt = false,
+            RestoreDirectory = true
+        });
+
+    private async Task<string?> PickFileAsync(Func<FileDialog> createDialog)
     {
         if (isDemo) return null;
         try { await shown.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
@@ -157,16 +186,7 @@ internal sealed class DesktopWindow
                 }
                 try
                 {
-                    using var dialog = new OpenFileDialog
-                    {
-                        Title = title,
-                        Filter = filter,
-                        CheckFileExists = true,
-                        Multiselect = false,
-                        RestoreDirectory = true
-                    };
-                    if (!string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory))
-                        dialog.InitialDirectory = initialDirectory;
+                    using var dialog = createDialog();
                     selected.TrySetResult(dialog.ShowDialog(target) == DialogResult.OK ? dialog.FileName : null);
                 }
                 catch (Exception ex) { selected.TrySetException(ex); }

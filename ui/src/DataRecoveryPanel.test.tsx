@@ -95,6 +95,16 @@ describe('DataRecoveryPanel', () => {
     expect(props.onForgetRecordedRun).not.toHaveBeenCalled()
   })
 
+  it('confirms an exited executable Custom orphan using the displayed run ID', async () => {
+    const runOperationId = '11111111-1111-4111-8111-111111111111'
+    const { props } = renderPanel({ runs: [{ ...run('exited-id', 'Failed'), runOperationId }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Forget stopped session' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Forget stopped session' })
+    expect(within(dialog).getByText(/any child processes have stopped/)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Forget stopped session' }))
+    await waitFor(() => expect(props.onForgetRecordedRun).toHaveBeenCalledWith('exited-id', runOperationId))
+  })
+
   it.each([
     { runs: [run('exited-id', 'Unknown')] },
     { runs: [run('exited-id', 'Ready')] },

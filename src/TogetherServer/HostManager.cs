@@ -24,7 +24,8 @@ public sealed record HostSnapshot(HostSettings Settings, IReadOnlyList<RunView> 
     DataRecoveryView? Recovery = null,
     HostingPowerView? HostingPower = null,
     StorageHealthView? StorageHealth = null,
-    StartupRecoveryView? StartupRecovery = null);
+    StartupRecoveryView? StartupRecovery = null,
+    IReadOnlyDictionary<Guid, bool>? TemplateRconConfigured = null);
 public sealed record PortConflictView(Guid ProfileId, string ProfileName, IReadOnlyList<GamePort> SharedPorts,
     bool CanReplace, string? BlockReason = null);
 public sealed record ActionResult(bool Ok, string Code, string Message, HostSnapshot Snapshot,
@@ -130,14 +131,14 @@ public sealed partial class HostManager
                     return new(profileId, profile.Kind, active.OperationId, null,
                         ServerLogSourceStates.Unavailable);
                 return new(profileId, profile.Kind, active.OperationId, active.LogPath,
-                    ServerLogSourceStates.Active);
+                    ServerLogSourceStates.Active, CustomCapturedLog: HasCustomCapturedLog(active));
             }
             var recent = data.LoadRunArchive().Where(item => item.ProfileId == profileId && item.Kind == profile.Kind)
                 .OrderByDescending(item => item.ArchivedUtc).FirstOrDefault();
             return recent is null
                 ? new(profileId, profile.Kind, null, null, ServerLogSourceStates.Missing)
                 : new(profileId, recent.Kind, recent.OperationId, data.RunLogPath(recent.OperationId),
-                    ServerLogSourceStates.Ended, recent.ArchivedUtc);
+                    ServerLogSourceStates.Ended, recent.ArchivedUtc, recent.CustomCapturedLog);
         }
         finally { gate.Release(); }
     }
@@ -251,7 +252,10 @@ public sealed partial class HostManager
                     var identity = Identity(run);
                     if (identity == "Missing")
                     {
-                        ArchiveDefinitivelyExitedRun(run, ServerSessionEndReason.ProcessExited);
+                        // An unreviewed executable may have detached a child.
+                        // Hold its world reservation until the owner reconciles the exit.
+                        if (run.CustomExecutable is null)
+                            ArchiveDefinitivelyExitedRun(run, ServerSessionEndReason.ProcessExited);
                         continue;
                     }
                     if (identity == "Matched" && games.TryGet(run.Kind, out var driver))
@@ -542,12 +546,25 @@ public sealed partial class HostManager
             })
             .Select(profile => profile.Id)
             .ToHashSet();
+        var nextRconCredentials = next.Profiles.Select(CustomExecutableServer.CredentialFile)
+            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var retiredRconCredentials = previous.Profiles.Select(CustomExecutableServer.CredentialFile)
+            .OfType<string>().Where(file => !nextRconCredentials.Contains(file)).ToList();
         data.SaveSettings(next);
         // Persisted safety policy becomes authoritative before any cleanup or
         // telemetry. An unavailable audit/activity file must never leave the
         // running Host with an older, more permissive policy.
         Volatile.Write(ref settings, next);
         var postCommitCleanupFailed = false;
+        foreach (var file in retiredRconCredentials)
+        {
+            try { data.DeleteProtected(file); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                postCommitCleanupFailed = true;
+                data.TryAudit($"template-rcon-delete-failed {ex.GetType().Name} {clock.GetUtcNow():O}");
+            }
+        }
         foreach (var profileId in retiredCustomProfileIds)
         {
             try
@@ -704,8 +721,9 @@ public sealed partial class HostManager
         await gate.WaitAsync();
         try
         {
-            if (settings.Profiles.SingleOrDefault(profile => profile.Id == profileId)?.Kind != GameKinds.Custom)
-                return Result(false, "InvalidProfile", "Choose a saved Custom server first.");
+            if (settings.Profiles.SingleOrDefault(profile => profile.Id == profileId) is not
+                { Kind: GameKinds.Custom, CustomExecutable: null })
+                return Result(false, "InvalidProfile", "Choose a saved Custom script server first.");
             if (runs.Any(run => run.ProfileId == profileId))
                 return Result(false, "ProfileInUse", "Stop or resolve this custom game before changing its scripts.");
             var error = CustomGameScripts.Validate(scripts);
@@ -740,6 +758,9 @@ public sealed partial class HostManager
                 return CertificationResult(false, "InvalidProfile", "Choose a saved Custom server first.",
                     new(profileId, CustomCertification.NotCertified, "Choose a saved Custom server.", false, false,
                         BlockReason: "Invalid profile."));
+            if (profile.CustomExecutable is not null)
+                return CertificationResult(false, "TemplateCertificationUnavailable",
+                    "Executable template counts are display-only.", CertificationState(profile));
             if (data.Recovery.LifecycleBlocked)
                 return CertificationResult(false, "DataRecoveryRequired",
                     "Review and acknowledge the recovered local data before beginning live certification.",
@@ -1183,6 +1204,10 @@ public sealed partial class HostManager
             return Result(false, "ExecutableMissing", "Selected server executable does not exist.");
         var validation = driver.ValidateForStart(profile);
         if (validation is not null) return Result(false, validation.Code, validation.Message);
+        if (CustomExecutableServer.FileLogPath(profile.CustomExecutable) is { } requestedLog &&
+            runs.Any(run => string.Equals(CustomExecutableServer.FileLogPath(run.CustomExecutable),
+                requestedLog, StringComparison.OrdinalIgnoreCase)))
+            return Result(false, "TemplateLogSourceInUse", "Another managed run is following this game log file.");
         var declaredPorts = driver.Ports(profile).ToList();
         var conflicts = new List<(ManagedRun Run, IReadOnlyList<GamePort> SharedPorts)>();
         foreach (var existing in runs)
@@ -2044,7 +2069,10 @@ public sealed partial class HostManager
                 ? stopped.Message + " A rolling backup completed."
                 : stopped.Message);
         }
-        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or
+                                   InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception or
+                                   InvalidDataException or UnauthorizedAccessException or NotSupportedException or
+                                   System.Security.Cryptography.CryptographicException or JsonException)
         {
             if (Identity(run) == "Matched")
             {
@@ -2133,7 +2161,7 @@ public sealed partial class HostManager
         return Result(health.Ok, health.Code, health.Detail);
     }
 
-    public async Task<ActionResult> ForgetAsync(Guid profileId)
+    public async Task<ActionResult> ForgetAsync(Guid profileId, Guid? confirmedCustomExitOperationId = null)
     {
         await gate.WaitAsync();
         try
@@ -2146,8 +2174,13 @@ public sealed partial class HostManager
             if (identity != "Missing")
                 return Result(false, "IdentityUnknown",
                     "TogetherServer cannot confirm that this server has stopped. Its world stays blocked.");
+            if (run.CustomExecutable is not null && confirmedCustomExitOperationId != run.OperationId)
+                return Result(false, "CustomExitReviewRequired",
+                    "Confirm the dedicated server and any child processes have stopped before releasing this world.");
             ArchiveDefinitivelyExitedRun(run, ServerSessionEndReason.OwnerArchivedExitedRun);
-            return Result(true, "RecordArchived", "The server is confirmed stopped and its session was archived.");
+            return Result(true, "RecordArchived", run.CustomExecutable is not null
+                ? "The recorded session was archived after your confirmation."
+                : "The server is confirmed stopped and its session was archived.");
         }
         finally { gate.Release(); }
     }
@@ -2177,7 +2210,10 @@ public sealed partial class HostManager
             {
                 "Matched" => DriverView(profile.Id, run, ObservedHealth(run)) with
                 { RunOperationId = CompanionProtocol.ProjectRunOperationId(run, identity) },
-                "Missing" => new RunView(profile.Id, "Failed", "Recorded process exited; owner can clear the record", run.ProcessId, run.DeclaredPorts),
+                "Missing" => new RunView(profile.Id, "Failed", run.CustomExecutable is not null
+                    ? "The recorded executable exited. Check for surviving server processes before archiving this session."
+                    : "Recorded process exited; owner can clear the record", run.ProcessId, run.DeclaredPorts,
+                    RunOperationId: includeOwnerData && run.CustomExecutable is not null ? run.OperationId : null),
                 _ => new RunView(profile.Id, "Unknown", "Process identity cannot be proven; start and stop are blocked", run.ProcessId, run.DeclaredPorts)
             };
         }).ToList();
@@ -2190,10 +2226,13 @@ public sealed partial class HostManager
                 identity == "Matched"
                     ? "A recorded managed process still exists, but its saved server profile is unavailable. Local Stop or resolution is required."
                     : identity == "Missing"
-                        ? "A recorded run has exited, but its saved server profile is unavailable. Resolve the record locally."
+                        ? run.CustomExecutable is not null
+                            ? "The recorded executable exited. Check for surviving server processes before archiving this session."
+                            : "A recorded run has exited, but its saved server profile is unavailable. Resolve the record locally."
                         : "A recorded run remains authoritative, but its saved server profile and exact process identity are unavailable.",
                 run.ProcessId, run.DeclaredPorts, PlayerCountTrusted: false,
-                RunOperationId: CompanionProtocol.ProjectRunOperationId(run, identity)));
+                RunOperationId: includeOwnerData && identity == "Missing" && run.CustomExecutable is not null
+                    ? run.OperationId : CompanionProtocol.ProjectRunOperationId(run, identity)));
         }
         var currentRunIds = runs.Select(run => run.ProfileId).ToHashSet();
         if (advance) resumeRevalidationProfiles.RemoveWhere(id => !currentRunIds.Contains(id));
@@ -2282,9 +2321,11 @@ public sealed partial class HostManager
             if (!view.PlayerCountTrusted)
             {
                 if (advance) CancelCountdown(view.ProfileId, "The player count became unavailable.");
-                var reason = view.Detail.Contains("Custom", StringComparison.OrdinalIgnoreCase)
-                    ? "Automatic shutdown needs an owner-tested Custom setup and a current player count."
-                    : "Automatic shutdown needs a current, confirmed player count.";
+                var profile = settings.Profiles.SingleOrDefault(item => item.Id == view.ProfileId);
+                var reason = profile?.CustomExecutable is not null ? "Executable Custom player counts are display-only." :
+                    view.Detail.Contains("Custom", StringComparison.OrdinalIgnoreCase)
+                        ? "Automatic shutdown needs an owner-tested Custom setup and a current player count."
+                        : "Automatic shutdown needs a current, confirmed player count.";
                 views[index] = view with
                 {
                     AutoShutdownReason = WithSavedTime(view.ProfileId, reason)
@@ -2329,7 +2370,7 @@ public sealed partial class HostManager
             settings.Profiles.Where(profile => profile.Kind == "Valheim")
                 .ToDictionary(profile => profile.Id, profile => data.HasValheimPassword(profile.Id)),
             data.ManagedWorldsRoot,
-            settings.Profiles.Where(profile => profile.Kind == GameKinds.Custom)
+            settings.Profiles.Where(profile => profile.Kind == GameKinds.Custom && profile.CustomExecutable is null)
                 .ToDictionary(profile => profile.Id, CertificationState),
             crashRecovery.ToDictionary(item => item.ProfileId, item => item),
             backups.Statuses(settings.Profiles.Select(profile => profile.Id)),
@@ -2337,7 +2378,10 @@ public sealed partial class HostManager
             recovery,
             hostingPowerView,
             storageHealth.Read(settings),
-            startupRecovery?.View(views, settings));
+            startupRecovery?.View(views, settings),
+            settings.Profiles.Where(profile => CustomExecutableServer.CredentialFile(profile) is not null)
+                .ToDictionary(profile => profile.Id,
+                    profile => data.HasProtected(CustomExecutableServer.CredentialFile(profile)!)));
     }
 
     private HostingPowerView ReconcileHostingPower()
@@ -2614,6 +2658,9 @@ public sealed partial class HostManager
 
     private CustomCertificationState CertificationState(ServerProfile profile)
     {
+        if (profile.CustomExecutable is not null)
+            return new(profile.Id, CustomCertification.NotCertified, "Executable template counts are display-only.",
+                false, false, BlockReason: "This setup has no trusted occupancy adapter.");
         if (customCertificationSessions.TryGetValue(profile.Id, out var session))
             return CustomCertification.State(session);
         try
@@ -2714,6 +2761,8 @@ public sealed partial class HostManager
                     ? "Choose and copy an existing world in Setup."
                     : "Enter a world name in Setup.";
             if (!games.TryGet(profile.Kind, out var profileDriver)) return "Choose a supported game type for the server.";
+            if (profile.CustomExecutable is not null && profile.Kind != GameKinds.Custom)
+                return "Executable server templates require the Custom game type.";
             profile.CrashRecovery ??= new CrashRecoveryOptions();
             profile.Backups ??= new BackupOptions();
             profile.Maintenance ??= new MaintenanceOptions();
@@ -2768,8 +2817,9 @@ public sealed partial class HostManager
         (a.Minecraft?.ServerJarPath ?? "") == (b.Minecraft?.ServerJarPath ?? "") &&
         (a.Factorio?.RconPort ?? 0) == (b.Factorio?.RconPort ?? 0) &&
         SameCustom(a.Custom, b.Custom) &&
+        SameTemplateBinding(a.CustomExecutable, b.CustomExecutable) &&
         Path.GetFullPath(a.WorldDirectory).Equals(Path.GetFullPath(b.WorldDirectory), StringComparison.OrdinalIgnoreCase) &&
-        (a.Kind == GameKinds.Custom && b.Kind == GameKinds.Custom ||
+        (a.Kind == GameKinds.Custom && a.CustomExecutable is null ||
          Path.GetFullPath(a.ExecutablePath).Equals(Path.GetFullPath(b.ExecutablePath), StringComparison.OrdinalIgnoreCase));
 
     private static bool SameCustom(CustomGameOptions? a, CustomGameOptions? b)
@@ -2782,6 +2832,7 @@ public sealed partial class HostManager
 
     private static bool SameCustomCertificationInputs(ServerProfile a, ServerProfile b) =>
         a.WorldId == b.WorldId && a.GamePort == b.GamePort &&
+        SameTemplateBinding(a.CustomExecutable, b.CustomExecutable) &&
         Path.GetFullPath(a.WorldDirectory).Equals(Path.GetFullPath(b.WorldDirectory), StringComparison.OrdinalIgnoreCase) &&
         a.Custom?.PrimaryProtocol == b.Custom?.PrimaryProtocol &&
         (a.Custom?.AdditionalPorts ?? []).SequenceEqual(b.Custom?.AdditionalPorts ?? []);
@@ -2946,7 +2997,7 @@ public sealed partial class HostManager
                 run.ProcessId, run.StartTimeUtcTicks, run.WasReady, endReason.ToString(), now,
                 recoveryScheduled, CurrentSessionSummaryVersion, startedUtc, knownEnd, durationSeconds,
                 endReason, outcome, run.LastTrustedOnlinePlayers,
-                run.MaximumTrustedOnlinePlayers, backupResult));
+                run.MaximumTrustedOnlinePlayers, backupResult, HasCustomCapturedLog(run)));
         }
         var cutoff = now.AddDays(-30);
         archive = archive.Where(item => item.ArchivedUtc >= cutoff)

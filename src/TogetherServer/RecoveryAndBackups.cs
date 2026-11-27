@@ -67,7 +67,8 @@ public sealed record ManagedRunArchive(Guid ProfileId, Guid OperationId, string 
     long? DurationSeconds = null, ServerSessionEndReason EndReason = ServerSessionEndReason.Unavailable,
     ServerSessionOutcome Outcome = ServerSessionOutcome.Unavailable,
     int? LastTrustedOnlinePlayers = null, int? MaximumTrustedOnlinePlayers = null,
-    ServerSessionBackupResult BackupResult = ServerSessionBackupResult.Unavailable);
+    ServerSessionBackupResult BackupResult = ServerSessionBackupResult.Unavailable,
+    bool CustomCapturedLog = false);
 
 public sealed record RecentServerSession(Guid ProfileId, Guid OperationId, string GameKind,
     DateTimeOffset? StartedUtc, DateTimeOffset? EndedUtc, long? DurationSeconds,
