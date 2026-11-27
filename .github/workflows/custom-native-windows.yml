@@ -69,6 +69,20 @@ jobs:
             throw 'Custom executable native lifecycle failed.'
           }
 
+      - name: Restart the packaged Host with an active console log
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $app = (Resolve-Path 'local-data/release-candidate/TogetherServer.exe').Path
+          ./checks/custom-template-host-smoke.ps1 -AppPath $app -LogSource Console -EvidenceDirectory 'local-data/ci-evidence/custom-native' -AllowInteractiveTests
+
+      - name: Restart the packaged Host with an active file log
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $app = (Resolve-Path 'local-data/release-candidate/TogetherServer.exe').Path
+          ./checks/custom-template-host-smoke.ps1 -AppPath $app -LogSource File -EvidenceDirectory 'local-data/ci-evidence/custom-native' -AllowInteractiveTests
+
       - name: Preserve Custom server verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
