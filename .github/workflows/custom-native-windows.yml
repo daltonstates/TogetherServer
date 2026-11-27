@@ -1,0 +1,65 @@
+name: Custom server native Windows
+
+on:
+  push:
+    branches: ['codex/custom-native-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: custom-native-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  custom-native:
+    name: Custom executable acceptance
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install the pinned .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+
+      - name: Install the pinned Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build the application and synthetic server fixture
+        id: build
+        shell: pwsh
+        run: ./scripts/build.ps1 -ReleaseName release-candidate
+
+      - name: Verify executable Custom console and lifecycle
+        if: steps.build.outcome == 'success'
+        shell: pwsh
+        run: |
+          # Explicit opt-in on this separate GitHub-hosted Windows runner.
+          $evidence = 'local-data/ci-evidence/custom-native'
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          $app = (Resolve-Path 'local-data/release-candidate/TogetherServer.exe').Path
+          $version = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+          if (!$version.EndsWith("+$env:GITHUB_SHA", [StringComparison]::Ordinal)) { throw 'Candidate source revision mismatch.' }
+          @{ revision = $env:GITHUB_SHA; run = $env:GITHUB_RUN_ID; productVersion = $version;
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $app).Hash } |
+            ConvertTo-Json | Set-Content "$evidence/candidate.json"
+          dotnet run --project checks/TogetherServer.CustomChecks/TogetherServer.CustomChecks.csproj -c Release -- --executable-template-only --allow-interactive-tests 2>&1 |
+            Tee-Object -FilePath "$evidence/transport-checks.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Custom executable native lifecycle failed.' }
+
+      - name: Preserve Custom server verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: custom-native-windows-evidence
+          path: local-data/ci-evidence/custom-native/
+          if-no-files-found: ignore
+          retention-days: 7

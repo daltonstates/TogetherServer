@@ -7,6 +7,17 @@ if (MinecraftConsoleCapture.IsCommand(args))
     return await MinecraftConsoleCapture.RunAsync(args);
 
 var root = Path.GetFullPath("local-data/custom-checks/" + Guid.NewGuid().ToString("N"));
+if (args is ["--executable-template-only", "--allow-interactive-tests"])
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The Custom console journey requires Windows.");
+    Directory.CreateDirectory(root);
+    await CustomExecutableJourney.RunAsync(root);
+    Console.WriteLine("PASS executable Custom native lifecycle");
+    return 0;
+}
+if (args.Length != 0)
+    throw new ArgumentException("The executable-only journey requires --executable-template-only --allow-interactive-tests on a dedicated Windows runner.");
+
 Directory.CreateDirectory(root);
 var passed = 0;
 var failed = 0;
