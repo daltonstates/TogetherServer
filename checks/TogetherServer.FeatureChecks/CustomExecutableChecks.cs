@@ -27,7 +27,7 @@ internal static class CustomExecutableChecks
         {
             Kind = GameKinds.Custom, Name = "Disposable", ServerName = "Disposable", WorldId = "disposable",
             ExecutablePath = Path.Combine(directory, "NotLaunched.exe"), WorldDirectory = directory, GamePort = 44221,
-            CustomExecutable = template.Bind(directory)
+            CustomExecutable = template.BindToWorkingDirectory(directory)
         };
         data.SaveSettings(new HostSettings { Profiles = [profile] });
         var operation = Guid.NewGuid();
@@ -62,6 +62,7 @@ internal static class CustomExecutableChecks
         var failedRun = (await manager.SnapshotAsync()).Runs.Single();
         Require(failedRun.State == "Failed" && failedRun.RunOperationId == operation && data.LoadRuns().Count == 1,
             "An unexpected executable exit released the world before owner review.");
+        CheckInterruptedRecovery(data, profile, missing);
         var staleArchive = await manager.ForgetAsync(profile.Id, Guid.NewGuid());
         Require(staleArchive.Code == "CustomExitReviewRequired" && data.LoadRuns().Count == 1,
             "A confirmation for another run released this world.");
@@ -86,13 +87,34 @@ internal static class CustomExecutableChecks
         {
             CommandTransport = "Rcon",
             DefaultManagementPort = 44222
-        }).Bind(directory);
+        }).BindToWorkingDirectory(directory);
         var first = CustomExecutableServer.CredentialFile(profile);
         Require(first is not null && CustomExecutableServer.Ports(profile.GamePort, profile.CustomExecutable).Count == 2,
             "RCON credential scope or port declaration is unavailable.");
         profile.CustomExecutable = profile.CustomExecutable with { ManagementPort = 44223 };
         Require(CustomExecutableServer.CredentialFile(profile) != first, "Changing the management port reused a protected credential binding.");
         Require(!data.HasProtected(first!), "The test unexpectedly created credential material.");
+    }
+
+    private static void CheckInterruptedRecovery(LocalData data, ServerProfile profile, ManagedRun prior)
+    {
+        var settings = new HostSettings { Profiles = [profile] };
+        StartupRecoveryService CreateRecovery() =>
+            new(data, [prior], profile.ExecutablePath, registerWindowsRestart: false);
+        _ = CreateRecovery();
+        foreach (var state in new[] { "Running", "Listening" })
+        {
+            var recovery = CreateRecovery();
+            var active = new RunView(profile.Id, state, state, prior.ProcessId, RunOperationId: prior.OperationId);
+            var item = recovery.View([active], settings).Items.Single();
+            Require(item.State == "Reattached" && !item.CanResume,
+                "An attached executable Custom run was shown as unresolved after restart.");
+        }
+        var failed = new RunView(profile.Id, "Failed", "Recorded executable exited.", prior.ProcessId,
+            RunOperationId: prior.OperationId);
+        var exited = CreateRecovery().View([failed], settings).Items.Single();
+        Require(exited.State == "Needs review" && !exited.CanResume,
+            "Recovery offered Resume before the owner reviewed an exited executable run.");
     }
 
     private static void CheckEndpointEvidence()

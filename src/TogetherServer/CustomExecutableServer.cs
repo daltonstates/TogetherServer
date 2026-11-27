@@ -151,6 +151,9 @@ internal static class CustomExecutableServer
         if (run.CustomExecutable?.Template.StopCommand is not { Length: > 0 } command)
             return new("CustomStopUnavailable",
                 "This template has no graceful Stop command. Stop the game using its own controls.", 1);
+        // A server can exit before the command receipt reaches the Host.
+        // Retain the verified process handle so its exit code stays readable.
+        var handle = process.Handle;
         await SendAsync(data, process, run, command, stopping: true, CancellationToken.None);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         try { await process.WaitForExitAsync(timeout.Token); }
@@ -158,9 +161,10 @@ internal static class CustomExecutableServer
         {
             return new("CustomStopUnconfirmed", "The managed server did not exit after the configured command.", 1);
         }
-        return process.ExitCode == 0
+        var exitCode = WindowsConsoleProcess.ExitCode(handle);
+        return exitCode == 0
             ? new("CustomExecutableStopped", "The managed server exited after its graceful Stop command.", 0)
-            : new("CustomExecutableStopFailed", "The managed server exited with a nonzero status.", unchecked((uint)process.ExitCode));
+            : new("CustomExecutableStopFailed", "The managed server exited with a nonzero status.", exitCode);
     }
 
     internal static bool IsLocalPath(string? path) => path is { Length: > 0 and <= 4096 } &&

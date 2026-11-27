@@ -38,8 +38,15 @@ jobs:
         shell: pwsh
         run: ./scripts/build.ps1 -ReleaseName release-candidate
 
+      - name: Verify template and restart-recovery contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          dotnet run --project checks/TogetherServer.FeatureChecks/TogetherServer.FeatureChecks.csproj -c Release -- 'Portable custom server templates' 'Executable Custom server console boundaries'
+          if ($LASTEXITCODE -ne 0) { throw 'Custom template source checks failed.' }
+
       - name: Verify executable Custom console and lifecycle
-        if: steps.build.outcome == 'success'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           # Explicit opt-in on this separate GitHub-hosted Windows runner.
@@ -53,7 +60,14 @@ jobs:
             ConvertTo-Json | Set-Content "$evidence/candidate.json"
           dotnet run --project checks/TogetherServer.CustomChecks/TogetherServer.CustomChecks.csproj -c Release -- --executable-template-only --allow-interactive-tests 2>&1 |
             Tee-Object -FilePath "$evidence/transport-checks.txt"
-          if ($LASTEXITCODE -ne 0) { throw 'Custom executable native lifecycle failed.' }
+          $resultCode = $LASTEXITCODE
+          $resultFiles = @(Get-ChildItem -LiteralPath 'local-data/custom-checks' -Filter 'results.txt' -File -Recurse -ErrorAction SilentlyContinue)
+          if ($resultFiles.Count -ne 1) { throw 'Could not identify the isolated native check results.' }
+          Copy-Item -LiteralPath $resultFiles[0].FullName -Destination "$evidence/transport-results.txt"
+          if ($resultCode -ne 0) {
+            Get-Content -LiteralPath "$evidence/transport-results.txt"
+            throw 'Custom executable native lifecycle failed.'
+          }
 
       - name: Preserve Custom server verification evidence
         if: always()

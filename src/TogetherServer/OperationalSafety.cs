@@ -378,12 +378,16 @@ internal sealed class StartupRecoveryService
                     if (run is null || run.State == "Offline")
                         return new StartupRecoveryItem(profileId, "Ready to resume",
                             "The app did not find a recorded running process. Resume is deliberate and uses the normal Start checks.", true);
-                    if (run.State is "Ready" or "Starting" or "Process running")
+                    if (run.State is "Ready" or "Starting" or "Process running" or "Running" or "Listening")
                     {
                         handledProfiles.Add(profileId);
                         return new StartupRecoveryItem(profileId, "Reattached",
                             "The exact recorded game process still exists. TogetherServer did not start another copy.", false);
                     }
+                    if (run.State == "Failed" && settings.Profiles.Any(profile =>
+                            profile.Id == profileId && profile.CustomExecutable is not null))
+                        return new StartupRecoveryItem(profileId, "Needs review",
+                            "Check for surviving server processes and archive the exact exited Custom run before starting it again.", false);
                     if (run.State == "Failed")
                         return new StartupRecoveryItem(profileId, "Exited",
                             "The exact prior process is gone. Resume first archives that proven-exited record, then uses normal Start checks.", true);

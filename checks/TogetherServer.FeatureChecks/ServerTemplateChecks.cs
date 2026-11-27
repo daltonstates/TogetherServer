@@ -17,7 +17,7 @@ internal static class ServerTemplateChecks
             "the checked-in example failed or lost its default port family");
         Require(ServerTemplate.Parse(template.ToPortableJson()).ToPortableJson().SequenceEqual(template.ToPortableJson()),
             "a portable import/export round trip changed the definition");
-        var bound = template.Bind(Path.Combine(Path.GetTempPath(), "Working {gamePort} Specimen"));
+        var bound = template.BindToWorkingDirectory(Path.Combine(Path.GetTempPath(), "Working {gamePort} Specimen"));
         var save = Path.Combine(Path.GetTempPath(), "Save Specimen With Spaces");
         var argv = bound.ExpandArguments(44101, save, "World With Spaces");
         Require(argv.SequenceEqual(new[] { "--port", "44101", $"--config={bound.WorkingDirectory}/server.ini",
@@ -107,17 +107,17 @@ internal static class ServerTemplateChecks
         var rcon = template with { CommandTransport = "Rcon", StopCommand = "/quit",
             Arguments = ["--game-port={gamePort}", "--rcon-port={managementPort}"] };
         rcon.Validate();
-        Reject(() => rcon.Bind(bound.WorkingDirectory), "RCON was bound without a local management port");
-        Reject(() => rcon.Bind(bound.WorkingDirectory, 44002), "a management port matched another game port");
+        Reject(() => rcon.BindToWorkingDirectory(bound.WorkingDirectory), "RCON was bound without a local management port");
+        Reject(() => rcon.BindToWorkingDirectory(bound.WorkingDirectory, 44002), "a management port matched another game port");
         Reject(() => bound.ValidateBinding(-1), "an invalid bound game port was accepted");
         Reject(() => bound.ExpandArguments(44001, save, "../world"), "untrusted world ID entered a path argument");
-        var reservedChild = (template with { Arguments = ["{saveDirectory}/{worldId}1.save"] }).Bind(bound.WorkingDirectory);
+        var reservedChild = (template with { Arguments = ["{saveDirectory}/{worldId}1.save"] }).BindToWorkingDirectory(bound.WorkingDirectory);
         Reject(() => reservedChild.ExpandArguments(44001, save, "COM"), "expanded path reached a reserved Windows device name");
-        var rconBound = rcon.Bind(bound.WorkingDirectory, 44003);
+        var rconBound = rcon.BindToWorkingDirectory(bound.WorkingDirectory, 44003);
         Require(rconBound.ExpandArguments(44001, save, "World").SequenceEqual(["--game-port=44001", "--rcon-port=44003"]),
             "RCON management port was not bound as an integer argument");
         Reject(() => rconBound.ValidateBinding(44003), "the actual bound game port conflicted with management");
-        var withDefault = (rcon with { DefaultManagementPort = 44004 }).Bind(bound.WorkingDirectory);
+        var withDefault = (rcon with { DefaultManagementPort = 44004 }).BindToWorkingDirectory(bound.WorkingDirectory);
         Require(withDefault.EffectiveManagementPort == 44004, "a portable RCON default failed to bind");
         var plain = template with { PrimaryProtocol = "UDP", StatusProtocol = "MinecraftBedrock",
             CommandTransport = "None", StopCommand = null, LogSource = "None", Arguments = [] };

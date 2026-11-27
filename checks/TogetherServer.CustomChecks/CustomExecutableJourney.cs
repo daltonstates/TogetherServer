@@ -2,8 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using TogetherServer;
 
-// Native Windows acceptance for the guarded release suite. This fixture opens
-// no listener and receives only a disposable working directory and test argv.
+// Guarded native Windows journeys. Only the disposable fixture can own the
+// loopback management listener. The runner uses the recorded process identities.
 internal static class CustomExecutableJourney
 {
     private const string FixtureName = "TogetherServer.Fixture";
@@ -35,7 +35,7 @@ internal static class CustomExecutableJourney
             WorldDirectory = save,
             ExecutablePath = fixture,
             GamePort = port,
-            CustomExecutable = template.Bind(working)
+            CustomExecutable = template.BindToWorkingDirectory(working)
         };
         var settings = new HostSettings { Profiles = [profile], AutoShutdownEnabled = true };
         var dataRoot = Path.Combine(testRoot, "state");
@@ -83,7 +83,7 @@ internal static class CustomExecutableJourney
                 Arguments = ["--synthetic-template-console", "{worldId}", nonce, "file"],
                 LogSource = "File",
                 LogFile = RelativeLog
-            }).Bind(working);
+            }).BindToWorkingDirectory(working);
             await SaveAsync(manager, settings);
             var second = await StartAsync(manager, data, profile.Id, recorded);
             Require(second.OperationId != first.OperationId, "a second start reused the previous operation");
@@ -102,21 +102,133 @@ internal static class CustomExecutableJourney
         }
         catch (Exception failure)
         {
-            try
-            {
-                foreach (var run in data.LoadRuns().Where(run => run.ProfileId == profile.Id)
-                    .Concat(recorded).DistinctBy(run => run.OperationId))
-                {
-                    // Only exact children of this disposable journey qualify for cleanup.
-                    await AwaitExactExitAsync(run.ProcessId, run.StartTimeUtcTicks, fixture, cleanup: true);
-                    await AwaitExactExitAsync(run.ConsoleCaptureProcessId, run.ConsoleCaptureStartTimeUtcTicks,
-                        run.ConsoleCaptureExecutablePath, cleanup: true);
-                }
-            }
+            try { await CleanupAsync(data, profile.Id, fixture, recorded); }
             catch (Exception cleanupFailure) { throw new AggregateException(failure, cleanupFailure); }
             throw;
         }
         finally { data.Dispose(); }
+    }
+
+    internal static Task RunWindowsConsoleAsync(string root) => RunTransportAsync(root, "windows-console", "WindowsConsole");
+
+    internal static Task RunRconAsync(string root) => RunTransportAsync(root, "rcon", "Rcon");
+
+    private static async Task RunTransportAsync(string root, string mode, string transport)
+    {
+        CustomConsoleFileSource.RequireUnlinkedDirectories(Path.Combine(root, "verify-parent"));
+        var testRoot = Directory.CreateDirectory(Path.Combine(root, "executable-template-" + mode)).FullName;
+        var fixture = CopyFixture(testRoot);
+        var working = Directory.CreateDirectory(Path.Combine(testRoot, "synthetic working folder")).FullName;
+        var save = Directory.CreateDirectory(Path.Combine(testRoot, "separate synthetic save")).FullName;
+        var nonce = Guid.NewGuid().ToString("N");
+        File.WriteAllText(Path.Combine(working, ".synthetic-custom-template"), nonce);
+
+        var port = AvailablePort();
+        int? managementPort = transport == "Rcon" ? AvailablePort(except: port) : null;
+        var arguments = new List<string> { "--synthetic-template-console", "{worldId}", nonce, mode };
+        if (managementPort is not null) arguments.Add("{managementPort}");
+        var template = new ServerTemplate(1, "synthetic-native-custom", "1", "Synthetic executable fixture",
+            arguments.ToArray(), port, "TCP", [], "Console", null, transport, "fixture stop", "None", null);
+        var profile = new ServerProfile
+        {
+            Kind = GameKinds.Custom,
+            Name = "Synthetic executable fixture",
+            WorldId = "Synthetic World With Spaces",
+            WorldDirectory = save,
+            ExecutablePath = fixture,
+            GamePort = port,
+            CustomExecutable = template.BindToWorkingDirectory(working, managementPort)
+        };
+        using var data = new LocalData(Path.Combine(testRoot, "state"));
+        var manager = Manager(data);
+        var recorded = new List<ManagedRun>();
+        var syntheticPassword = Guid.NewGuid().ToString("N");
+        var fixtureConfiguration = Path.Combine(working, ".synthetic-rcon-password");
+        try
+        {
+            await SaveAsync(manager, new HostSettings { Profiles = [profile] });
+            if (managementPort is not null)
+            {
+                File.WriteAllText(fixtureConfiguration, syntheticPassword);
+                var mismatchedPassword = (syntheticPassword[0] == '0' ? "1" : "0") + syntheticPassword[1..];
+                await SaveRconPasswordAsync(manager, profile.Id, mismatchedPassword);
+            }
+
+            var run = await StartAsync(manager, data, profile.Id, recorded);
+            using var server = Process.GetProcessById(run.ProcessId!.Value);
+            Require(WindowsConsoleProcess.MatchesRecordedProcess(server, run.ProcessId, run.StartTimeUtcTicks, fixture) &&
+                WindowsConsoleProcess.CaptureIdentityMatches(run), "the fixture or its capture helper did not match the recorded identity");
+            var logs = new ServerLogService(data, manager);
+            await WaitForLogsAsync(logs, run, result => Has(result, "Stdout", "synthetic startup " + mode));
+
+            if (managementPort is { } rconPort)
+                await CheckRconAsync(manager, logs, run, rconPort, syntheticPassword);
+            else
+                await CheckWindowsConsoleAsync(manager, logs, run);
+            await StopAsync(manager, data, run, working, mode, nonce);
+        }
+        catch (Exception failure)
+        {
+            try { await CleanupAsync(data, profile.Id, fixture, recorded); }
+            catch (Exception cleanupFailure) { throw new AggregateException(failure, cleanupFailure); }
+            throw;
+        }
+        finally
+        {
+            if (managementPort is not null) File.Delete(fixtureConfiguration);
+        }
+    }
+
+    private static async Task CheckWindowsConsoleAsync(HostManager manager, ServerLogService logs, ManagedRun run)
+    {
+        var denied = await manager.SendCustomConsoleCommandAsync(run.ProfileId,
+            new(Guid.NewGuid(), "fixture stale"), CancellationToken.None);
+        Require(!denied.Ok && denied.Code == "ManagedRunChanged", "a mismatched operation reached the Windows console");
+
+        await SendAsync(manager, run, "fixture first");
+        var reply = await WaitForLogsAsync(logs, run, result => Has(result, "Stdout", "synthetic echo first"));
+        Require(!Has(reply, "Stdout", "synthetic unexpected stale command"), "Windows console received a command for a different run");
+    }
+
+    private static async Task CheckRconAsync(HostManager manager, ServerLogService logs, ManagedRun run, int port, string password)
+    {
+        WindowsRconEndpoint.RequirePrivateListener(port, run.ProcessId!.Value);
+        var rejectedOtherOwner = false;
+        try { WindowsRconEndpoint.RequirePrivateListener(port, run.ConsoleCaptureProcessId!.Value); }
+        catch (InvalidOperationException) { rejectedOtherOwner = true; }
+        Require(rejectedOtherOwner, "the RCON listener passed ownership for the unrelated capture helper PID");
+
+        var request = new CustomConsoleRequest(run.OperationId, "fixture rcon");
+        var denied = await manager.SendCustomConsoleCommandAsync(run.ProfileId, request, CancellationToken.None);
+        Require(!denied.Ok && denied.Code == "ConsoleDispatchUnconfirmed" && denied.Reply is null,
+            "incorrect RCON credential did not fail without a reply");
+        await WaitForLogsAsync(logs, run, result => Has(result, "Stdout", "synthetic RCON denied authentication"));
+
+        await SaveRconPasswordAsync(manager, run.ProfileId, password);
+        var reply = await manager.SendCustomConsoleCommandAsync(run.ProfileId, request, CancellationToken.None);
+        Require(reply.Ok && reply.Code == "ConsoleCommandSent", $"synthetic RCON dispatch did not acknowledge ({reply.Code})");
+        Require(reply.Reply == "synthetic RCON reply [redacted]", "the RCON command reply was missing or exposed the synthetic credential");
+        var echoed = await WaitForLogsAsync(logs, run, result => Has(result, "Stdout", "synthetic RCON command received"));
+        Require(echoed.Records.All(record => !record.Message.Contains(password, StringComparison.Ordinal)),
+            "the RCON credential entered the displayed run logs");
+    }
+
+    private static async Task SaveRconPasswordAsync(HostManager manager, Guid profileId, string password)
+    {
+        var saved = await manager.SetTemplateRconPasswordAsync(profileId, password);
+        Require(saved.Ok, $"synthetic RCON configuration could not be protected ({saved.Code})");
+    }
+
+    private static async Task CleanupAsync(LocalData data, Guid profileId, string fixture, List<ManagedRun> recorded)
+    {
+        foreach (var run in data.LoadRuns().Where(run => run.ProfileId == profileId)
+            .Concat(recorded).DistinctBy(run => run.OperationId))
+        {
+            // Only exact children of this disposable journey qualify for cleanup.
+            await AwaitExactExitAsync(run.ProcessId, run.StartTimeUtcTicks, fixture, cleanup: true);
+            await AwaitExactExitAsync(run.ConsoleCaptureProcessId, run.ConsoleCaptureStartTimeUtcTicks,
+                run.ConsoleCaptureExecutablePath, cleanup: true);
+        }
     }
 
     private static HostManager Manager(LocalData data) => new(data, new GameServerRegistry(data, false, PortProbeMode.ObserveOnly));
@@ -142,7 +254,7 @@ internal static class CustomExecutableJourney
     private static async Task SendAsync(HostManager manager, ManagedRun run, string command)
     {
         var sent = await manager.SendCustomConsoleCommandAsync(run.ProfileId, new(run.OperationId, command), CancellationToken.None);
-        Require(sent.Ok && sent.Code == "ConsoleCommandSent", $"synthetic stdin dispatch did not acknowledge ({sent.Code})");
+        Require(sent.Ok && sent.Code == "ConsoleCommandSent", $"synthetic console dispatch did not acknowledge ({sent.Code})");
     }
 
     private static async Task<ServerLogResult> WaitForLogsAsync(ServerLogService logs, ManagedRun run, Func<ServerLogResult, bool> condition)
@@ -165,7 +277,7 @@ internal static class CustomExecutableJourney
     private static async Task StopAsync(HostManager manager, LocalData data, ManagedRun run, string working, string mode, string nonce)
     {
         var stopped = await manager.StopAsync(run.ProfileId);
-        Require(stopped.Ok, $"synthetic executable graceful Stop failed ({stopped.Code})");
+        Require(stopped.Ok, $"synthetic executable graceful Stop failed ({stopped.Code}): {stopped.Message}");
         Require(data.LoadRuns().All(item => item.OperationId != run.OperationId), "the stopped operation remained recorded as active");
         Require(File.ReadAllText(Path.Combine(working, $"{mode}.stopped")) == nonce,
             "the exact working-directory fixture did not record graceful exit");
@@ -212,12 +324,12 @@ internal static class CustomExecutableJourney
         return Path.Combine(destination, FixtureName + ".exe");
     }
 
-    private static int AvailablePort()
+    private static int AvailablePort(int? except = null)
     {
         for (var attempt = 0; attempt < 100; attempt++)
         {
             var port = Random.Shared.Next(35000, 59000);
-            if (GameServerRegistry.PortsAvailable([new("TCP", port, "Synthetic game")], PortProbeMode.ObserveOnly)) return port;
+            if (port != except && GameServerRegistry.PortsAvailable([new("TCP", port, "Synthetic game")], PortProbeMode.ObserveOnly)) return port;
         }
         throw new InvalidOperationException("no free synthetic declared port was available");
     }

@@ -6,26 +6,42 @@ using TogetherServer;
 if (MinecraftConsoleCapture.IsCommand(args))
     return await MinecraftConsoleCapture.RunAsync(args);
 
-var root = Path.GetFullPath("local-data/custom-checks/" + Guid.NewGuid().ToString("N"));
-if (args is ["--executable-template-only", "--allow-interactive-tests"])
-{
-    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The Custom console journey requires Windows.");
-    Directory.CreateDirectory(root);
-    await CustomExecutableJourney.RunAsync(root);
-    Console.WriteLine("PASS executable Custom native lifecycle");
-    return 0;
-}
-if (args.Length != 0)
+var executableOnly = args is ["--executable-template-only", "--allow-interactive-tests"];
+if (args.Length != 0 && !executableOnly)
     throw new ArgumentException("The executable-only journey requires --executable-template-only --allow-interactive-tests on a dedicated Windows runner.");
 
+var root = Path.GetFullPath("local-data/custom-checks/" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 var passed = 0;
 var failed = 0;
 
+void Report(string message)
+{
+    File.AppendAllText(Path.Combine(root, "results.txt"), message + Environment.NewLine);
+    try { Console.WriteLine(message); }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    { /* Native console input can invalidate the inherited output handle. */ }
+}
+
 async Task Check(string name, Func<Task> test)
 {
-    try { await test(); Console.WriteLine("PASS " + name); passed++; }
-    catch (Exception ex) { Console.WriteLine("FAIL " + name + ": " + ex); failed++; }
+    try { await test(); Report("PASS " + name); passed++; }
+    catch (Exception ex) { Report("FAIL " + name + ": " + ex); failed++; }
+}
+
+async Task CheckExecutableTransports()
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The Custom console journey requires Windows.");
+    await Check("native executable Custom stdin, reattachment and file logs", () => CustomExecutableJourney.RunAsync(root));
+    await Check("native Windows console command and graceful Stop", () => CustomExecutableJourney.RunWindowsConsoleAsync(root));
+    await Check("private RCON command and graceful Stop", () => CustomExecutableJourney.RunRconAsync(root));
+}
+
+if (executableOnly)
+{
+    await CheckExecutableTransports();
+    Report($"Executable Custom native checks: {passed} passed, {failed} failed.");
+    return failed == 0 ? 0 : 1;
 }
 
 void Require(bool value, string message) { if (!value) throw new Exception(message); }
@@ -554,10 +570,10 @@ await Check("contract v2 rejects stale wrong and contradictory proofs", async ()
       """, "contradict");
 });
 
-// This creates isolated Windows consoles and belongs only to the guarded release suite.
-await Check("native executable Custom stdin, reattachment and file logs", () => CustomExecutableJourney.RunAsync(root));
+// These create isolated Windows consoles and belong only to the guarded release suite.
+await CheckExecutableTransports();
 
-Console.WriteLine($"Custom game checks: {passed} passed, {failed} failed. Data: {root}");
+Report($"Custom game checks: {passed} passed, {failed} failed. Data: {root}");
 return failed == 0 ? 0 : 1;
 
 sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider

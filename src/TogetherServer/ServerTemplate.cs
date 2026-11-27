@@ -137,7 +137,7 @@ public sealed partial record ServerTemplate(
         }
     }
 
-    public CustomExecutableOptions Bind(string workingDirectory, int? managementPort = null)
+    public CustomExecutableOptions BindToWorkingDirectory(string workingDirectory, int? managementPort = null)
     {
         var options = new CustomExecutableOptions(this, workingDirectory, managementPort);
         options.ValidateBinding(DefaultGamePort);
